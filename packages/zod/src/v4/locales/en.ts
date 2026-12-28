@@ -52,20 +52,11 @@ const error: () => errors.$ZodErrorMap = () => {
     template_literal: "input",
   };
 
-  // type names: missing keys = do not translate (use raw value via ?? fallback)
-  const TypeDictionary: {
-    [k in errors.$ZodInvalidTypeExpected | (string & {})]?: string;
-  } = {
-    // Compatibility: "nan" -> "NaN" for display
-    nan: "NaN",
-    // All other type names omitted - they fall back to raw values via ?? operator
-  };
-
   function getTypeName(type: errors.$ZodInvalidTypeExpected, input?: unknown): string {
     if (type === "number" && typeof input === "number" && !Number.isFinite(input)) {
       return String(input);
     }
-    return TypeDictionary[type] ?? type;
+    return type === "nan" ? "NaN" : type;
   }
 
   return (issue) => {
