@@ -75,7 +75,8 @@ const CEILINGS: Record<string, number> = {
   // factory check snapshots on the check-only properties base measure 4654 gzip bytes plus 28 headroom
   // Also carries the `message` stringify that skips the bigint replacer unless a bigint throws, about +10 bytes. Measured 4687 locally plus 18 headroom.
   // Also carries the predicates a sync parse asks before building a payload, net of the shared check loop: +126 / +161 / +113. Measured 3259 / 3695 / 4804 locally plus 18 headroom.
-  "zod-mini-object": 4822,
+  // Also carries the object and array loops asking first: +50. Measured 4854 locally plus 18 headroom.
+  "zod-mini-object": 4872,
 };
 
 /**

@@ -1051,3 +1051,62 @@ describe("symbol keys in object shape", () => {
     expect(() => z.object({ [SYM]: 123 as any }).parse({})).toThrow(/Invalid element at key "Symbol\(sym\)"/);
   });
 });
+
+test.skipIf(core.globalConfig.postProcessor)("a wrapped field, element or entry is run rather than asked", async () => {
+  const seen: unknown[] = [];
+  const spied = () => {
+    const schema = z.string();
+    const { run } = schema._zod;
+    // copies the predicate along with everything else
+    schema._zod.run = Object.assign((payload: core.ParsePayload, ctx: core.ParseContextInternal) => {
+      seen.push(payload.value);
+      return run(payload, ctx);
+    }, run);
+    return schema;
+  };
+  const schema = z.object({ a: spied(), b: z.array(spied()), c: z.record(z.string(), spied()), d: spied().optional() });
+  const input = { a: "a", b: ["b"], c: { k: "c" }, d: "d" };
+  for (let i = 0; i < 4; i++) expect(schema.parse(input)).toEqual(input);
+  expect(schema.parse(input, { jitless: true })).toEqual(input);
+  expect(await schema.parseAsync(input)).toEqual(input);
+  expect(seen.join("")).toBe("abcd".repeat(6));
+});
+
+test.skipIf(core.globalConfig.postProcessor)("a missing key is checked for presence once", () => {
+  const schema = z.object({ field: z.any() });
+  for (let i = 0; i < 4; i++) {
+    let reads = 0;
+    const input = new Proxy({}, { has: () => ++reads > 1 });
+    expect(schema.safeParse(input).success).toBe(false);
+    expect(reads).toBe(1);
+  }
+});
+
+test("async keys, elements and entries land where they belong", async () => {
+  const slow = z.string().transform(async (value) => `${value}!`);
+  const schema = z
+    .object({ a: slow, b: z.array(slow), c: z.record(z.string(), slow), d: z.record(z.enum(["x", "y"]), slow) })
+    .catchall(slow);
+  const input = { a: "a", b: ["b", "c"], c: { k: "d", l: "e" }, d: { x: "f", y: "g" }, h: "h", i: "i" };
+  expect(await schema.parseAsync(input)).toEqual({
+    a: "a!",
+    b: ["b!", "c!"],
+    c: { k: "d!", l: "e!" },
+    d: { x: "f!", y: "g!" },
+    h: "h!",
+    i: "i!",
+  });
+});
+
+test.each([160, 161])("an object of %i keys compiles to the same answers", (width) => {
+  const shape = Object.fromEntries(Array.from({ length: width }, (_, i) => [`k${i}`, i % 2 ? z.string() : z.any()]));
+  const schema = z.object({ ...shape, last: z.number().optional() });
+  const input = Object.fromEntries(Object.keys(shape).map((key) => [key, "x"]));
+  for (let i = 0; i < 4; i++) {
+    expect(schema.parse(input)).toEqual(input);
+    expect(schema.safeParse({ ...input, k1: 1, last: "x" }).error!.issues.map((iss) => iss.path)).toEqual([
+      ["k1"],
+      ["last"],
+    ]);
+  }
+});

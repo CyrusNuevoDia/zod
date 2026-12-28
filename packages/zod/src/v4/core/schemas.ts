@@ -1882,6 +1882,20 @@ const arraySize = (input: unknown): number => (Array.isArray(input) ? input.leng
 const mapSize = (input: unknown): number => (input instanceof Map ? input.size : -1);
 const setSize = (input: unknown): number => (input instanceof Set ? input.size : -1);
 
+// out of line, so a container's loop allocates no closure scope per item
+function later<K, A, B, C>(
+  proms: Promise<unknown>[],
+  result: Promise<ParsePayload>,
+  handle: (result: ParsePayload, final: ParsePayload<any>, key: K, a: A, b: B, c: C) => void,
+  final: ParsePayload<any>,
+  key: K,
+  a?: A,
+  b?: B,
+  c?: C
+): void {
+  proms.push(result.then((r) => handle(r, final, key, a!, b!, c!)));
+}
+
 /** @internal */
 export function handleArrayResult(result: ParsePayload<any>, final: ParsePayload<any[]>, index: number): void {
   if (result.issues.length) {
@@ -1915,7 +1929,14 @@ export const $ZodArray: core.$constructor<$ZodArray> = /*@__PURE__*/ core.$const
     const abortEarly = ctx?.abortEarly;
     for (let i = 0; i < input.length; i++) {
       const item = input[i];
-      const result = def.element._zod.run(
+      const zod = def.element._zod;
+      const run = zod.run as util.Predicated;
+      if (run.of === run && run.is!(item)) {
+        payload.value[i] = item;
+        continue;
+      }
+      const result = run.call(
+        zod,
         {
           value: item,
           issues: [],
@@ -1924,7 +1945,7 @@ export const $ZodArray: core.$constructor<$ZodArray> = /*@__PURE__*/ core.$const
       );
 
       if (result instanceof Promise) {
-        proms.push(result.then((result) => handleArrayResult(result, payload, i)));
+        later(proms, result, handleArrayResult, payload, i);
       } else {
         handleArrayResult(result, payload, i);
         // the element's payload is authoritative here, since handleArrayResult forwards every issue; an object's is not, because it drops a failed absent optional
@@ -2020,9 +2041,9 @@ export function handlePropertyResult(
   key: PropertyKey,
   input: any,
   optin: "optional" | "defaulted" | undefined,
-  optout: "optional" | undefined
+  optout: "optional" | undefined,
+  isPresent = key in input
 ): void {
-  const isPresent = key in input;
   const isOptionalOut = optout === "optional";
   // The middle rung means "absence permitted, nothing supplied in its place", so an absent key contributes nothing — whatever the schema made of `undefined` is invented, not substituted. Only `optional` reaches this with a value: `defaulted` substitutes, and a schema that isn't optional-out has to keep the key.
   if (!isPresent && isOptionalOut && optin === "optional") {
@@ -2186,7 +2207,7 @@ function handleCatchall(
     const r = _catchall.run({ value: input[key], issues: [] }, ctx);
 
     if (r instanceof Promise) {
-      proms.push(r.then((r) => handlePropertyResult(r, payload, key, input, optin, optout)));
+      later(proms, r, handlePropertyResult, payload, key, input, optin, optout);
     } else {
       handlePropertyResult(r, payload, key, input, optin, optout);
     }
@@ -2247,12 +2268,12 @@ export const $ZodObject: core.$constructor<$ZodObject> = /*@__PURE__*/ core.$con
   const isObject = util.isObject;
   const catchall = def.catchall;
 
-  let value: NormalizedDef | undefined;
+  let norm: NormalizedDef | undefined;
   const memo = core.globalConfig.memoizer;
   memo?.attach(inst);
 
   inst._zod.parse = (payload, ctx) => {
-    value ??= normalized(def);
+    norm ??= normalized(def);
     const input = payload.value;
     if (!isObject(input)) {
       payload.issues.push({
@@ -2267,11 +2288,11 @@ export const $ZodObject: core.$constructor<$ZodObject> = /*@__PURE__*/ core.$con
     payload.value = memo ? memo.alloc(inst, payload, {}, ctx) : {};
 
     const proms: Promise<any>[] = [];
-    const shape = value.shape;
+    const shape = norm.shape;
     const abortEarly = ctx?.abortEarly;
     let seen = payload.issues.length;
 
-    for (const key of value.allKeys) {
+    for (const key of norm.allKeys) {
       if (abortEarly && payload.issues.length !== seen) {
         if (util.aborted(payload, seen)) {
           payload.stopped = true;
@@ -2280,13 +2301,19 @@ export const $ZodObject: core.$constructor<$ZodObject> = /*@__PURE__*/ core.$con
         seen = payload.issues.length;
       }
       if (key === "__proto__") continue;
-      const el = (shape as any)[key]!;
-      const optin = el._zod.optin;
-      const optout = el._zod.optout;
-
-      const r = el._zod.run({ value: input[key], issues: [] }, ctx);
+      const zod: _$ZodTypeInternals = (shape as any)[key]._zod;
+      const optin = zod.optin;
+      const optout = zod.optout;
+      const run = zod.run as util.Predicated;
+      const value = input[key];
+      if (run.of === run && run.is!(value)) {
+        if (key in input) (payload.value as any)[key] = value;
+        else handlePropertyResult({ value, issues: [] }, payload, key, input, optin, optout, false);
+        continue;
+      }
+      const r = run.call(zod, { value, issues: [] }, ctx);
       if (r instanceof Promise) {
-        proms.push(r.then((r) => handlePropertyResult(r, payload, key, input, optin, optout)));
+        later(proms, r, handlePropertyResult, payload, key, input, optin, optout);
       } else {
         handlePropertyResult(r, payload, key, input, optin, optout);
       }
@@ -2296,7 +2323,7 @@ export const $ZodObject: core.$constructor<$ZodObject> = /*@__PURE__*/ core.$con
       return proms.length ? Promise.all(proms).then(() => payload) : payload;
     }
 
-    return handleCatchall(proms, input, payload, ctx, value, inst, abortEarly === true);
+    return handleCatchall(proms, input, payload, ctx, norm, inst, abortEarly === true);
   };
 });
 
@@ -2355,6 +2382,7 @@ export const $ZodObjectJIT: core.$constructor<$ZodObject> = /*@__PURE__*/ core.$
       doc.write(`const input = payload.value;`);
       // newResult must land before an early return: a catchall runs after this and would otherwise write onto the caller's input
       doc.write(memo ? `const newResult = memo.alloc(inst, payload, {}, ctx);` : `const newResult = {};`);
+      doc.write(`let run;`);
       for (let i = 0; i < allKeys.length; i++) {
         const key = allKeys[i]!;
         if (key === "__proto__") continue;
@@ -2363,7 +2391,18 @@ export const $ZodObjectJIT: core.$constructor<$ZodObject> = /*@__PURE__*/ core.$
         const optin = shape[key]._zod.optin;
         const fail = `${id}.issues.length && fail(payload, ${id}, ${k}, ctx, newResult)`;
 
-        doc.write(`const ${id} = shape[${k}]._zod.run({ value: input[${k}], issues: [] }, ctx);`);
+        // wide parsers exceed engine limits and asymmetric optional keys need the full assignment logic
+        const ask =
+          allKeys.length <= 160 &&
+          (!optin || (optin === "optional") === (shape[key]._zod.optout === "optional")) &&
+          (shape[key]._zod.run as util.Predicated).is;
+        if (ask) {
+          // reuse the input local to limit stack growth in recursive objects
+          doc.write(`run = shape[${k}]._zod.run;
+let ${id} = input[${k}];
+if (run.of !== run || !run.is(${id})) {
+${id} = run.call(shape[${k}]._zod, { value: ${id}, issues: [] }, ctx);`);
+        } else doc.write(`const ${id} = shape[${k}]._zod.run({ value: input[${k}], issues: [] }, ctx);`);
         if (optin === undefined) {
           doc.write(`const ${id}_present = ${k} in input;
 if (${id}.issues.length ? fail(payload, ${id}, ${k}, ctx, newResult) : !${id}_present && missing(payload, ${k}, ctx, newResult)) return payload;
@@ -2383,6 +2422,11 @@ if (!${id}.issues.length || ${id}_present) {
               ? `newResult[${k}] = ${id}.value;`
               : `if (${id}.value !== undefined || ${k} in input) newResult[${k}] = ${id}.value;`
           );
+        }
+        if (ask) {
+          const guard = optin === "defaulted" ? "" : `if (${k} in input)`;
+          const absent = optin ? "" : `else if (missing(payload, ${k}, ctx, newResult)) return payload;`;
+          doc.write(`} else ${guard} newResult[${k}] = ${id}; ${absent}`);
         }
       }
 
@@ -3301,6 +3345,18 @@ export interface $ZodRecord<Key extends $ZodRecordKey = $ZodRecordKey, Value ext
   _zod: $ZodRecordInternals<Key, Value>;
 }
 
+function handleEntryResult(
+  result: ParsePayload,
+  final: ParsePayload<any>,
+  key: PropertyKey,
+  outKey: PropertyKey
+): void {
+  if (result.issues.length) {
+    util.pushPrefixed(final.issues, key, result.issues);
+  }
+  final.value[outKey] = result.value;
+}
+
 export const $ZodRecord: core.$constructor<$ZodRecord> = /*@__PURE__*/ core.$constructor("$ZodRecord", (inst, def) => {
   $ZodType.init(inst, def);
   const memo = core.globalConfig.memoizer;
@@ -3352,19 +3408,9 @@ export const $ZodRecord: core.$constructor<$ZodRecord> = /*@__PURE__*/ core.$con
           const result = def.valueType._zod.run({ value: input[key], issues: [] }, ctx);
 
           if (result instanceof Promise) {
-            proms.push(
-              result.then((result) => {
-                if (result.issues.length) {
-                  util.pushPrefixed(payload.issues, key, result.issues);
-                }
-                payload.value[outKey] = result.value;
-              })
-            );
+            later(proms, result, handleEntryResult, payload, key, outKey);
           } else {
-            if (result.issues.length) {
-              util.pushPrefixed(payload.issues, key, result.issues);
-            }
-            payload.value[outKey] = result.value;
+            handleEntryResult(result, payload, key, outKey);
           }
         }
       }
@@ -3399,13 +3445,17 @@ export const $ZodRecord: core.$constructor<$ZodRecord> = /*@__PURE__*/ core.$con
       // Reflect.ownKeys for Symbol-key support; filter non-enumerable to match z.object()
       for (const key of Reflect.ownKeys(input)) {
         if (!Object.prototype.propertyIsEnumerable.call(input, key)) continue;
-        let keyResult = def.keyType._zod.run({ value: key, issues: [] }, ctx);
+        const keyRun = def.keyType._zod.run as util.Predicated;
+        let keyResult =
+          keyRun.of === keyRun && keyRun.is!(key)
+            ? { value: key, issues: [] }
+            : def.keyType._zod.run({ value: key, issues: [] }, ctx);
         if (keyResult instanceof Promise) {
           throw new Error("Async schemas not supported in object keys currently");
         }
 
         // Numeric string fallback: if key is a numeric string and failed, retry with Number(key). This handles z.number(), z.literal([1, 2, 3]), and unions containing numeric literals
-        const checkNumericKey = typeof key === "string" && regexes.number.test(key) && keyResult.issues.length;
+        const checkNumericKey = keyResult.issues.length && typeof key === "string" && regexes.number.test(key);
         if (checkNumericKey) {
           const retryResult = def.keyType._zod.run({ value: Number(key), issues: [] }, ctx);
           if (retryResult instanceof Promise) {
@@ -3441,22 +3491,18 @@ export const $ZodRecord: core.$constructor<$ZodRecord> = /*@__PURE__*/ core.$con
         const outKey = util.toPropertyKey(keyResult.value);
         if (key === "__proto__" || outKey === "__proto__") continue;
 
-        const result = def.valueType._zod.run({ value: input[key], issues: [] }, ctx);
+        const run = def.valueType._zod.run as util.Predicated;
+        const value = input[key];
+        if (run.of === run && run.is!(value)) {
+          payload.value[outKey] = value;
+          continue;
+        }
+        const result = run.call(def.valueType._zod, { value, issues: [] }, ctx);
 
         if (result instanceof Promise) {
-          proms.push(
-            result.then((result) => {
-              if (result.issues.length) {
-                util.pushPrefixed(payload.issues, key, result.issues);
-              }
-              payload.value[outKey] = result.value;
-            })
-          );
+          later(proms, result, handleEntryResult, payload, key, outKey);
         } else {
-          if (result.issues.length) {
-            util.pushPrefixed(payload.issues, key, result.issues);
-          }
-          payload.value[outKey] = result.value;
+          handleEntryResult(result, payload, key, outKey);
         }
       }
 
