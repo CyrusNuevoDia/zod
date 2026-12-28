@@ -84,27 +84,21 @@ export const _safeParse: (_Err: $ZodErrorClass) => $SafeParse = (_Err) => {
 export const safeParse: $SafeParse = /* @__PURE__*/ _safeParse(errors.$ZodRealError);
 
 // own `success` and a lazy `error`, as before, plus a non-enumerable `issues`; the accessor is shared and installed with defineProperty, since one in a literal gave every result its own map, which v8 allocates in old space, and cost 200 ns to 1.4 µs on every failing parse
-const _issuesDesc: PropertyDescriptor = { value: undefined, writable: true, configurable: true };
 function failureFactory(Err: $ZodErrorClass): (issues: errors.$ZodIssue[]) => any {
   const errorDesc: PropertyDescriptor = {
     enumerable: true,
     configurable: true,
-    get(this: { issues: errors.$ZodIssue[]; error: errors.$ZodError }) {
-      const error = new Err(this.issues);
-      this.error = error;
-      return error;
+    get(this: { issues: errors.$ZodIssue[] }) {
+      return util.own(this, "error", new Err(this.issues));
     },
     set(this: object, value: errors.$ZodError) {
-      Object.defineProperty(this, "error", { value, writable: true, enumerable: true, configurable: true });
+      util.own(this, "error", value);
     },
   };
   return (issues) => {
     const result = { success: false };
     Object.defineProperty(result, "error", errorDesc);
-    _issuesDesc.value = issues;
-    Object.defineProperty(result, "issues", _issuesDesc);
-    // a retained `value` pins the last result's issues
-    _issuesDesc.value = undefined;
+    util.hide(result, "issues", issues);
     return result;
   };
 }

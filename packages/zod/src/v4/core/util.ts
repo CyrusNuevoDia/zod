@@ -1251,13 +1251,6 @@ function defineBound(proto: object, key: PropertyKey, fn: AnyFunc): void {
   });
 }
 
-/** Returns the prototype to install on, or `undefined` if this group is already installed on it. */
-function claim(inst: object, sentinel: string): object | undefined {
-  const proto = Object.getPrototypeOf(inst);
-  // Runs on every construction, so `in` rather than the costlier `hasOwnProperty.call`. Sentinels are keys the group itself defines.
-  return sentinel in proto ? undefined : proto;
-}
-
 /** A trait's prototype members: a partial view of its own interface, with `this` typed as the instance. */
 export type ProtoOf<T> = {
   // `infer R` resolves a polymorphic `this` return type to `T`, which a method written here can actually produce
@@ -1306,7 +1299,7 @@ export function defineLazyInternal<T extends { _zod: any }>(
         const value = compute(this);
         // A result that resolved through a recursion break is recomputed once the graph is complete; everything else memoizes, undefined included.
         if (broke) delete this[key];
-        else Object.defineProperty(this, key, { configurable: true, writable: true, value });
+        else hide(this, key, value);
         broke = broke || outer;
         return value;
       } catch (err) {
@@ -1317,7 +1310,7 @@ export function defineLazyInternal<T extends { _zod: any }>(
       }
     },
     set(this: any, value: unknown) {
-      Object.defineProperty(this, key, { configurable: true, writable: true, value });
+      hide(this, key, value);
     },
   });
 }
@@ -1328,21 +1321,19 @@ export function defineLazyInternal<T extends { _zod: any }>(
  * puts every instance after the first into v8 dictionary mode. The key doubles as the sentinel.
  */
 export function installLazyProp(inst: object, key: string, make: (self: any) => unknown, enumerable: boolean): void {
-  const proto = claim(inst, key);
-  if (!proto) return;
+  const proto = Object.getPrototypeOf(inst);
+  // runs on every construction, so `in` rather than the costlier `hasOwnProperty.call`
+  if (key in proto) return;
   Object.defineProperty(proto, key, {
     configurable: true,
     get(this: any) {
       // Shadowed before computing, so a re-entrant read from a self-referential shape resolves to undefined instead of running the getter again. A data property rather than an accessor: an own accessor is the dictionary-mode transition this exists to avoid.
-      const desc = { configurable: true, writable: true, enumerable, value: undefined as unknown };
-      Object.defineProperty(this, key, desc);
+      own(this, key, undefined, enumerable);
       // a compute that throws leaves the shadow behind, so later reads answer undefined instead of re-throwing; `defineLazyInternal`'s delete-on-catch would cost bytes in every bundle for a case only a throwing user getter reaches
-      desc.value = make(this);
-      Object.defineProperty(this, key, desc);
-      return desc.value;
+      return own(this, key, make(this), enumerable);
     },
     set(this: any, value: unknown) {
-      Object.defineProperty(this, key, { configurable: true, writable: true, enumerable, value });
+      own(this, key, value, enumerable);
     },
   });
 }

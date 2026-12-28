@@ -251,7 +251,6 @@ const _messageDesc: PropertyDescriptor = {
   enumerable: true,
   configurable: true,
 };
-const _issuesDesc: PropertyDescriptor = { value: undefined, enumerable: false };
 
 /* Prototypes that already carry the lazy `toString`. Seeded with the
  * intrinsics so that `init` on a foreign object — it accepts any object —
@@ -260,11 +259,7 @@ const _installedToString = /* @__PURE__ */ new WeakSet<object>([Object.prototype
 
 const initializer = (inst: $ZodError, def: $ZodIssue[]): void => {
   inst.name = "$ZodError";
-  // `_zod` is already non-enumerable: $constructor's init defined it with this same descriptor
-  _issuesDesc.value = def;
-  Object.defineProperty(inst, "issues", _issuesDesc);
-  // Clear the shared slot; a retained `value` pins the last error's issues.
-  _issuesDesc.value = undefined;
+  Object.defineProperty(inst, "issues", { value: def });
   Object.defineProperty(inst, "message", _messageDesc);
 
   /* `toString` lives as a non-enumerable lazy getter on the shared
@@ -277,12 +272,10 @@ const initializer = (inst: $ZodError, def: $ZodIssue[]): void => {
       configurable: true,
       enumerable: false,
       get(this: $ZodError) {
-        const value = () => this.message;
-        Object.defineProperty(this, "toString", { value, configurable: true, writable: true });
-        return value;
+        return util.hide(this, "toString", () => this.message);
       },
       set(this: $ZodError, value: unknown) {
-        Object.defineProperty(this, "toString", { value, configurable: true, writable: true });
+        util.hide(this, "toString", value);
       },
     });
   }
