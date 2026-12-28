@@ -278,10 +278,13 @@ export const $ZodType: core.$constructor<$ZodType> = /*@__PURE__*/ core.$constru
 
     // without checks, the constructor points `run` at the final `parse` once every initializer has run
     if (checks.length) {
+      let answers = true;
       // checks all differ in shape, which makes a slow read, so one built by a constructor is held by its internals; a hand-written one may have its `_zod` replaced
       const held: CheckLike[] = checks.map((ch) => {
         const { _zod } = ch as any;
         for (const fn of _zod.onattach) fn(inst);
+        // only a predicate leaves a `def` on a check
+        if (!_zod.check?.def) answers = false;
         return _zod.constr?.prototype === Object.getPrototypeOf(ch) ? { _zod } : ch;
       });
       zod.run = (payload, ctx) => {
@@ -297,6 +300,19 @@ export const $ZodType: core.$constructor<$ZodType> = /*@__PURE__*/ core.$constru
         }
         return runChecks(result, held, inst, ctx);
       };
+      // a check that can't answer never will, so the schema isn't asked
+      if (answers) {
+        // read live, so a replaced `parse`, `check` or `def` is the one that answers
+        util.predicate(zod.run, (value) => {
+          const parse = zod.parse as util.Predicated;
+          if (parse.of !== parse || !parse.is!(value)) return false;
+          for (const { _zod } of held) {
+            const check = _zod.check as util.Predicated;
+            if (check.of !== check || check.def !== _zod.def || !check.is!(value, _zod.def)) return false;
+          }
+          return true;
+        });
+      }
     }
   },
   {
@@ -373,6 +389,10 @@ export interface $ZodString<Input = unknown> extends _$ZodType<$ZodStringInterna
   // _zod: $ZodStringInternals<Input>;
 }
 
+const isString: util.Is = (value) => typeof value === "string";
+const isBoolean: util.Is = (value) => typeof value === "boolean";
+const isAnything: util.Is = () => true;
+
 export const $ZodString: core.$constructor<$ZodString> = /*@__PURE__*/ core.$constructor("$ZodString", (inst, def) => {
   $ZodType.init(inst, def);
   // a format's own pattern, else unbounded; a template literal derives the check-aware form itself
@@ -394,6 +414,7 @@ export const $ZodString: core.$constructor<$ZodString> = /*@__PURE__*/ core.$con
     });
     return payload;
   };
+  if (!def.coerce) util.predicate(inst._zod.parse, isString);
 });
 
 //////////////////////////////   ZodStringFormat   //////////////////////////////
@@ -1343,6 +1364,7 @@ export const $ZodNumber: core.$constructor<$ZodNumber> = /*@__PURE__*/ core.$con
     });
     return payload;
   };
+  if (!def.coerce) util.predicate(inst._zod.parse, Number.isFinite);
 });
 
 ///////////////////////////////////////////////
@@ -1417,6 +1439,7 @@ export const $ZodBoolean: core.$constructor<$ZodBoolean> = /*@__PURE__*/ core.$c
       });
       return payload;
     };
+    if (!def.coerce) util.predicate(inst._zod.parse, isBoolean);
   }
 );
 
@@ -1647,6 +1670,7 @@ export const $ZodAny: core.$constructor<$ZodAny> = /*@__PURE__*/ core.$construct
   $ZodType.init(inst, def);
 
   inst._zod.parse = (payload) => payload;
+  util.predicate(inst._zod.parse, isAnything);
 });
 
 //////////////////////////////////////////
@@ -1676,6 +1700,7 @@ export const $ZodUnknown: core.$constructor<$ZodUnknown> = /*@__PURE__*/ core.$c
     $ZodType.init(inst, def);
 
     inst._zod.parse = (payload) => payload;
+    util.predicate(inst._zod.parse, isAnything);
   }
 );
 
@@ -3705,6 +3730,7 @@ export const $ZodEnum: core.$constructor<$ZodEnum> = /*@__PURE__*/ core.$constru
     });
     return payload;
   };
+  util.predicate(inst._zod.parse, (value) => valuesSet.has(value));
 });
 
 ////////////////////////////////////////
@@ -3767,6 +3793,7 @@ export const $ZodLiteral: core.$constructor<$ZodLiteral> = /*@__PURE__*/ core.$c
       });
       return payload;
     };
+    util.predicate(inst._zod.parse, (value) => values.has(value));
   }
 );
 

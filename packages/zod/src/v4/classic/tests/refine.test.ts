@@ -751,6 +751,14 @@ test.skipIf(z.core.globalConfig.postProcessor)(
     min._zod.def.checks![0]!._zod.check = says("replaced").check as any;
     min._zod.def.checks![0]!._zod.def.when = undefined;
     expect(messages(min.safeParse("abcdef"))).toEqual(["replaced"]);
+
+    const wrapped = z.string().min(2);
+    const { parse } = wrapped._zod;
+    wrapped._zod.parse = Object.assign((payload: z.core.ParsePayload, ctx: z.core.ParseContextInternal) => {
+      payload.value = "changed";
+      return parse(payload, ctx);
+    }, parse);
+    expect(wrapped.parse("abc")).toBe("changed");
   }
 );
 

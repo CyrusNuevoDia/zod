@@ -50,6 +50,26 @@ const _whenHasLength = (payload: schemas.ParsePayload): boolean => {
   return !util.nullish(val) && (val as any).length !== undefined;
 };
 
+// each answers only under the check's own `when`, for a value whose comparison runs no user code
+const lessThan: util.Is = (value, def) =>
+  !def.when &&
+  typeof value === "number" &&
+  typeof def.value === "number" &&
+  (def.inclusive ? value <= def.value : value < def.value);
+const greaterThan: util.Is = (value, def) =>
+  !def.when &&
+  typeof value === "number" &&
+  typeof def.value === "number" &&
+  (def.inclusive ? value >= def.value : value > def.value);
+const maxLength: util.Is = (value, def) =>
+  typeof value === "string" && def.when === _whenHasLength && value.length <= def.maximum;
+// a code point is at most two units, so only fewer than twice the minimum need counting
+const minLength: util.Is = (value, def) =>
+  typeof value === "string" &&
+  def.when === _whenHasLength &&
+  value.length >= def.minimum &&
+  (value.length >= def.minimum * 2 || util.codePointLength(value) >= def.minimum);
+
 ///////////////////////////////////////
 /////      $ZodCheckLessThan      /////
 ///////////////////////////////////////
@@ -94,6 +114,7 @@ export const $ZodCheckLessThan: core.$constructor<$ZodCheckLessThan> = /*@__PURE
         continue: !def.abort,
       });
     };
+    util.predicate(inst._zod.check, lessThan, def);
   }
 );
 
@@ -136,6 +157,7 @@ export const $ZodCheckGreaterThan: core.$constructor<$ZodCheckGreaterThan> = /*@
         continue: !def.abort,
       });
     };
+    util.predicate(inst._zod.check, greaterThan, def);
   }
 );
 
@@ -352,6 +374,15 @@ export const $ZodCheckNumberFormat: core.$constructor<$ZodCheckNumberFormat> = /
         } as any);
       }
     };
+    util.predicate(
+      inst._zod.check,
+      (value) =>
+        !def.when &&
+        (isInt ? Number.isSafeInteger(value) : typeof value === "number") &&
+        value >= minimum &&
+        value <= maximum,
+      def
+    );
   }
 );
 
@@ -583,6 +614,7 @@ export const $ZodCheckMaxLength: core.$constructor<$ZodCheckMaxLength> = /*@__PU
         continue: !def.abort,
       });
     };
+    util.predicate(inst._zod.check, maxLength, def);
   }
 );
 
@@ -631,6 +663,7 @@ export const $ZodCheckMinLength: core.$constructor<$ZodCheckMinLength> = /*@__PU
         continue: !def.abort,
       });
     };
+    util.predicate(inst._zod.check, minLength, def);
   }
 );
 

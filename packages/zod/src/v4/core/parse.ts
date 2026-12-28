@@ -21,7 +21,14 @@ export type $Parse = <T extends schemas.$ZodType>(
 
 export const _parse: (_Err: $ZodErrorClass) => $Parse = (_Err) => {
   const fn: $Parse = (schema, value, _ctx, _params) => {
-    const ctx: schemas.ParseContextInternal = _ctx ? { ..._ctx, async: false } : { async: false };
+    // without params a value the schema's predicate accepts is the answer
+    let ctx: schemas.ParseContextInternal;
+    if (_ctx) ctx = { ..._ctx, async: false };
+    else {
+      const run = schema._zod.run as util.Predicated;
+      if (run.of === run && run.is!(value)) return value as any;
+      ctx = { async: false };
+    }
     const result = schema._zod.run({ value, issues: [] }, ctx);
     if (result instanceof Promise) {
       throw new core.$ZodAsyncError();
@@ -71,7 +78,13 @@ export type $SafeParse = <T extends schemas.$ZodType>(
 export const _safeParse: (_Err: $ZodErrorClass) => $SafeParse = (_Err) => {
   const failure = failureFactory(_Err);
   return (schema, value, _ctx) => {
-    const ctx: schemas.ParseContextInternal = _ctx ? { ..._ctx, async: false } : { async: false };
+    let ctx: schemas.ParseContextInternal;
+    if (_ctx) ctx = { ..._ctx, async: false };
+    else {
+      const run = schema._zod.run as util.Predicated;
+      if (run.of === run && run.is!(value)) return { success: true, data: value } as any;
+      ctx = { async: false };
+    }
     const result = schema._zod.run({ value, issues: [] }, ctx);
     if (result instanceof Promise) {
       throw new core.$ZodAsyncError();

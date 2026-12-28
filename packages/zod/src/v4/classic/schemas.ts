@@ -1321,11 +1321,15 @@ export interface _ZodBigInt<T extends core.$ZodBigIntInternals = core.$ZodBigInt
 }
 
 export interface ZodBigInt extends _ZodBigInt<core.$ZodBigIntInternals<bigint>> {}
+
+const isBigInt: util.Is = (value) => typeof value === "bigint";
+
 export const ZodBigInt: core.$constructor<ZodBigInt> = /*@__PURE__*/ core.$constructor<ZodBigInt>(
   "ZodBigInt",
   (inst, def) => {
     core.$ZodBigInt.init(inst, def);
     ZodType.init(inst, def);
+    if (!def.coerce) util.predicate(inst._zod.parse, isBigInt);
     inst._zod.processJSONSchema = (ctx, json, params) => processors.bigintProcessor(inst, ctx, json, params);
   },
   /*@__PURE__*/ util.derived<ZodBigInt>(
@@ -1503,11 +1507,18 @@ export interface _ZodDate<T extends core.$ZodDateInternals = core.$ZodDateIntern
 }
 
 export interface ZodDate extends _ZodDate<core.$ZodDateInternals<Date>> {}
+
+// a date may carry a `getTime` of its own
+const isDate: util.Is = (value) =>
+  value instanceof Date && value.getTime === Date.prototype.getTime && !Number.isNaN(value.getTime());
+
 export const ZodDate: core.$constructor<ZodDate> = /*@__PURE__*/ core.$constructor<ZodDate>(
   "ZodDate",
   (inst, def) => {
     core.$ZodDate.init(inst, def);
     ZodType.init(inst, def);
+    // `coerce` copies the date
+    if (!def.coerce) util.predicate(inst._zod.parse, isDate);
     inst._zod.processJSONSchema = (ctx, json, params) => processors.dateProcessor(inst, ctx, json, params);
 
     inst.min = (value, params) => inst.check(checks.gte(value, params));
@@ -2328,11 +2339,20 @@ export interface ZodOptional<T extends core.SomeType = core.$ZodType>
   "~standard": ZodStandardSchemaWithJSON<this>;
   unwrap(): T;
 }
+
+// shared, so a schema doesn't retain a closure of its own
+const optionalAccepts: util.Is = function (value) {
+  if (value === undefined) return this.def.innerType._zod.optin !== "defaulted";
+  const run = this.def.innerType._zod.run as util.Predicated;
+  return run.of === run && run.is!(value);
+};
+
 export const ZodOptional: core.$constructor<ZodOptional> = /*@__PURE__*/ core.$constructor(
   "ZodOptional",
   (inst, def) => {
     core.$ZodOptional.init(inst, def);
     ZodType.init(inst, def);
+    util.predicate(inst._zod.parse, optionalAccepts, def);
     inst._zod.processJSONSchema = (ctx, json, params) => processors.optionalProcessor(inst, ctx, json, params);
 
     inst.unwrap = () => inst._zod.def.innerType;
@@ -2378,11 +2398,19 @@ export interface ZodNullable<T extends core.SomeType = core.$ZodType>
   "~standard": ZodStandardSchemaWithJSON<this>;
   unwrap(): T;
 }
+
+const nullableAccepts: util.Is = function (value) {
+  if (value === null) return true;
+  const run = this.def.innerType._zod.run as util.Predicated;
+  return run.of === run && run.is!(value);
+};
+
 export const ZodNullable: core.$constructor<ZodNullable> = /*@__PURE__*/ core.$constructor(
   "ZodNullable",
   (inst, def) => {
     core.$ZodNullable.init(inst, def);
     ZodType.init(inst, def);
+    util.predicate(inst._zod.parse, nullableAccepts, def);
     inst._zod.processJSONSchema = (ctx, json, params) => processors.nullableProcessor(inst, ctx, json, params);
 
     inst.unwrap = () => inst._zod.def.innerType;
@@ -2401,6 +2429,12 @@ export function nullish<T extends core.SomeType>(innerType: T): ZodOptional<ZodN
   return optional(nullable(innerType));
 }
 
+// apart from the predicate, which v8 would inline into a wide object's parser until it no longer fits
+const innerAccepts = (def: { innerType: core.SomeType }, value: unknown): boolean => {
+  const run = def.innerType._zod.run as util.Predicated;
+  return run.of === run && run.is!(value);
+};
+
 // ZodDefault
 export interface ZodDefault<T extends core.SomeType = core.$ZodType>
   extends _ZodType<core.$ZodDefaultInternals<T>>,
@@ -2410,9 +2444,15 @@ export interface ZodDefault<T extends core.SomeType = core.$ZodType>
   /** @deprecated Use `.unwrap()` instead. */
   removeDefault(): T;
 }
+
+const defaultAccepts: util.Is = function (value) {
+  return value !== undefined && innerAccepts(this.def, value);
+};
+
 export const ZodDefault: core.$constructor<ZodDefault> = /*@__PURE__*/ core.$constructor("ZodDefault", (inst, def) => {
   core.$ZodDefault.init(inst, def);
   ZodType.init(inst, def);
+  util.predicate(inst._zod.parse, defaultAccepts, def);
   inst._zod.processJSONSchema = (ctx, json, params) => processors.defaultProcessor(inst, ctx, json, params);
 
   inst.unwrap = () => inst._zod.def.innerType;

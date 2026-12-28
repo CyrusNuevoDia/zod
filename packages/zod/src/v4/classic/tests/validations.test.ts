@@ -281,3 +281,102 @@ test("number positive", async () => {
     `);
   }
 });
+
+const leaves: Record<string, () => z.ZodType> = {
+  string: () => z.string(),
+  bounded: () => z.string().min(2).max(3),
+  "bigint floor": () => z.string().min(5n as any),
+  number: () => z.number(),
+  int: () => z.int().gte(0).lt(100),
+  exclusive: () => z.number().gt(1).lte(5),
+  "date bound": () => z.number().gt(new Date(0) as any),
+  boolean: () => z.boolean(),
+  bigint: () => z.bigint().min(2n),
+  date: () => z.date(),
+  "bounded date": () => z.date().max(new Date(5)),
+  any: () => z.any(),
+  unknown: () => z.unknown(),
+  enum: () => z.enum(["a", "ab"]),
+  literal: () => z.literal(["a", 1, null, undefined]),
+  coerced: () => z.coerce.number(),
+  trimmed: () => z.string().trim().min(1),
+  refined: () => z.string().refine((value) => value !== "ab"),
+  optional: () => z.string().max(2).optional(),
+  nullish: () => z.number().nullish(),
+  default: () => z.string().default("d"),
+  "optional default": () => z.string().default("d").optional(),
+  "nullable date": () => z.date().nullable(),
+  "optional object": () => z.object({ a: z.string() }).optional(),
+};
+class OwnDate extends Date {}
+const values = [
+  ..."a|ab|abc|abcd| a|😀|a😀|😀😀|1".split("|"),
+  ...["", 0, -0, 1, 2, 2.5, 99, 100, Number.NaN, Number.POSITIVE_INFINITY, 2n, 1n, true, null, undefined],
+  ...[new Date(0), new Date(9), new Date(Number.NaN), new OwnDate(0), { a: "x" }, ["a", "b"], new String("ab")],
+];
+
+// hides the predicate, as any wrapper around `run` does
+function unasked<T extends z.ZodType>(schema: T): T {
+  const run = schema._zod.run;
+  schema._zod.run = (payload, ctx) => run.call(schema._zod, payload, ctx);
+  return schema;
+}
+
+test.skipIf(z.core.globalConfig.postProcessor).each(Object.entries(leaves))(
+  "%s answers from its predicate as it would from a run",
+  (_, make) => {
+    const [asked, reference] = [make(), unasked(make())];
+    const outcome = (parse: () => unknown) => {
+      try {
+        return parse();
+      } catch (err) {
+        return String(err);
+      }
+    };
+    for (const value of values) {
+      const expected = outcome(() => reference.safeParse(value));
+      expect(outcome(() => asked.safeParse(value))).toEqual(expected);
+      // params turn the predicate off at the entry
+      expect(outcome(() => asked.safeParse(value, {}))).toEqual(expected);
+      if ((expected as any).success) expect(asked.parse(value)).toEqual((expected as any).data);
+
+      for (const jitless of [true, false]) {
+        const container = (leaf: z.ZodType) =>
+          [z.object({ k: leaf }), z.array(leaf), z.record(z.string(), leaf)] as const;
+        const [object, array, record] = container(make());
+        const [plainObject, plainArray, plainRecord] = container(unasked(make()));
+        for (const input of [{ k: value }, {}, Object.create({ k: value })]) {
+          // compiled from its third parse
+          for (let i = 0; i < 4; i++) {
+            const got = outcome(() => object.safeParse(input, { jitless }));
+            const want = outcome(() => plainObject.safeParse(input, { jitless }));
+            expect(got).toEqual(want);
+            expect(Object.keys((got as any).data ?? {})).toEqual(Object.keys((want as any).data ?? {}));
+          }
+        }
+        expect(outcome(() => array.safeParse([value]))).toEqual(outcome(() => plainArray.safeParse([value])));
+        expect(outcome(() => record.safeParse({ k: value }))).toEqual(
+          outcome(() => plainRecord.safeParse({ k: value }))
+        );
+      }
+    }
+  }
+);
+
+test.skipIf(z.core.globalConfig.postProcessor)("an invalid date calls getTime once", () => {
+  const schema = z.date();
+  for (const parse of [schema.parse, schema.safeParse]) {
+    const date = new Date();
+    let calls = 0;
+    date.getTime = () => (++calls === 1 ? Number.NaN : 0);
+    if (parse === schema.parse) expect(() => parse(date)).toThrow(z.ZodError);
+    else expect(schema.safeParse(date).success).toBe(false);
+    expect(calls).toBe(1);
+  }
+});
+
+test.skipIf(z.core.globalConfig.postProcessor)("a replacement date parser uses its own error map", () => {
+  const date = z.date();
+  date._zod.run = z.date({ error: "replacement" })._zod.run;
+  expect(() => date.parse(null)).toThrow("replacement");
+});

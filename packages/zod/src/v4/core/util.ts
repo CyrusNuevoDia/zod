@@ -1055,6 +1055,18 @@ export function finalizeIssue(
   return full;
 }
 
+/** @internal True only for a value its function would return unchanged, with no issue and no user code run. Called on that function. */
+export type Is = (this: any, value: any, def?: any) => boolean;
+/** @internal `of` is the function `is` was declared on, so a wrapped or replaced one has no predicate. */
+export type Predicated = ((...args: any[]) => any) & { is?: Is; of?: unknown; def?: unknown };
+
+/** @internal `def` is the one a check closes over, or the one a shared `is` reads off `this`. */
+export function predicate(fn: object, is: Is, def?: unknown): void {
+  if (def) (fn as Predicated).def = def;
+  (fn as Predicated).is = is;
+  (fn as Predicated).of = fn;
+}
+
 export function getSizableOrigin(input: any): "set" | "map" | "file" | "unknown" {
   if (input instanceof Set) return "set";
   if (input instanceof Map) return "map";
