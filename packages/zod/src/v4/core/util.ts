@@ -485,8 +485,8 @@ function spreadable(obj: object): boolean {
 
 export function mergeDefs(...defs: Record<string, any>[]): any {
   if (defs.every(spreadable)) {
-    let merged = {};
-    for (const def of defs) merged = { ...merged, ...def };
+    let merged = { ...defs[0], ...defs[1] };
+    for (let i = 2; i < defs.length; i++) merged = { ...merged, ...defs[i] };
     return merged;
   }
 

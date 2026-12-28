@@ -19,10 +19,6 @@ export const NEVER: never = /*@__PURE__*/ Object.freeze({
   status: "aborted",
 }) as never;
 
-/* Shared descriptor for installing `_zod`; defineProperty reads it
- * synchronously, so reusing one object avoids a per-instance allocation. */
-const _zodDesc: PropertyDescriptor = { value: undefined, enumerable: false };
-
 // null where suppressing the capture would be unrecoverable: `parse()` puts the frames back with `captureStackTrace`, so without it the throw would lose its stack. also latched to null once `stackTraceLimit` proves unassignable, which a realm can do at any point by hardening Error
 let _E: (ErrorConstructor & { stackTraceLimit?: number }) | null = "captureStackTrace" in Error ? Error : null;
 
@@ -71,26 +67,23 @@ export /*@__NO_SIDE_EFFECTS__*/ function $constructor<T extends ZodTrait, D = T[
   const initialized = protoMembers && new WeakSet<object>();
 
   function init(inst: T, def: D) {
-    if (!inst._zod) {
-      _zodDesc.value = new (Internals as any)(def);
-      try {
-        Object.defineProperty(inst, "_zod", _zodDesc);
-      } finally {
-        // Cleared even on throw, so the shared descriptor never leaks one instance's internals into the next.
-        _zodDesc.value = undefined;
-      }
-    } else if (inst._zod.traits.has(name)) {
+    // read once, since instances differ in shape and that makes a slow read
+    let zod = inst._zod;
+    if (!zod) {
+      zod = new (Internals as any)(def);
+      Object.defineProperty(inst, "_zod", { value: zod });
+    } else if (zod.traits.has(name)) {
       return;
     }
 
-    inst._zod.traits.add(name);
+    zod.traits.add(name);
 
     initializer(inst, def);
 
     if (initialized) {
       // `super(def)` from a user subclass gives `this` a prototype the subclass owns, and installing there would overwrite whatever the subclass declared. `constr` built the instance, so its prototype is the one below the subclass's that should carry the members. A receiver whose chain never reaches that prototype installs on its own, which for a plain object handed straight to `init` means `Object.prototype` — unchanged from before.
       const own = Object.getPrototypeOf(inst);
-      const ctorProto = inst._zod.constr.prototype;
+      const ctorProto = zod.constr.prototype;
       let up: object | null = own;
       while (up && up !== ctorProto) up = Object.getPrototypeOf(up);
       const target = up ?? own;

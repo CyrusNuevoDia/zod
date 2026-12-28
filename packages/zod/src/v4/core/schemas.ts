@@ -202,119 +202,100 @@ export interface $ZodType<
 export interface _$ZodType<T extends $ZodTypeInternals = $ZodTypeInternals>
   extends $ZodType<T["output"], T["input"], T> {}
 
+// what running a check reads, so a built-in one can be stood in for by its internals
+type CheckLike = { _zod: Pick<checks.$ZodCheckInternals<any>, "def" | "check"> };
+
+// apart from `runChecks`, so a sync run allocates no closure scope
+function attachLater(before: unknown, result: unknown, payload: ParsePayload, start: number, inst: $ZodType) {
+  return Promise.resolve(before).then(async () => {
+    await result;
+    util.attachSchema(payload.issues, start, inst);
+  });
+}
+
+function runChecks(
+  payload: ParsePayload,
+  checks: CheckLike[],
+  inst: $ZodType,
+  ctx: ParseContextInternal
+): util.MaybeAsync<ParsePayload> {
+  if (payload.memo) return payload;
+
+  let isAborted = util.aborted(payload);
+
+  let asyncResult: Promise<unknown> | undefined;
+  for (const ch of checks) {
+    const _zod = ch._zod;
+    if (_zod.def.when) {
+      // under validate a container that stopped early leaves its value unfinished
+      if (util.explicitlyAborted(payload) || (payload.stopped && ctx.abortEarly)) continue;
+      if (!_zod.def.when(payload)) continue;
+    } else if (isAborted) {
+      payload.stopped = true;
+      continue;
+    }
+    const currLen = payload.issues.length;
+    // read again, since `when` may replace a hand-written check
+    const _ = ch._zod.check(payload);
+
+    if (asyncResult || _ instanceof Promise) {
+      if (ctx.async === false) throw new core.$ZodAsyncError();
+      asyncResult = attachLater(asyncResult, _, payload, currLen, inst);
+    } else if (payload.issues.length !== currLen) {
+      util.attachSchema(payload.issues, currLen, inst);
+      if (!isAborted) isAborted = util.aborted(payload, currLen);
+    }
+  }
+
+  return asyncResult ? asyncResult.then(() => payload) : payload;
+}
+
+const then = <T>(value: util.MaybeAsync<T>, fn: (value: T) => util.MaybeAsync<T>): util.MaybeAsync<T> =>
+  value instanceof Promise ? value.then(fn) : fn(value);
+
+// an encode runs its checks only after a parse without them held
+const runBackward = (payload: ParsePayload, checks: CheckLike[], inst: $ZodType, ctx: ParseContextInternal) =>
+  then(inst._zod.parse({ value: payload.value, issues: [] }, { ...ctx, skipChecks: true }), (canary) =>
+    util.aborted(canary)
+      ? canary
+      : then(runChecks(payload, checks, inst, ctx), (result) => inst._zod.parse(result, ctx))
+  );
+
 export const $ZodType: core.$constructor<$ZodType> = /*@__PURE__*/ core.$constructor<$ZodType>(
   "$ZodType",
   (inst, def) => {
     inst ??= {} as any;
 
-    inst._zod.def = def; // set _def property
-    inst._zod.bag = inst._zod.bag || {}; // initialize _bag object
-    inst._zod.version = version;
+    const zod = inst._zod;
+    zod.def = def; // set _def property
+    zod.bag = zod.bag || {}; // initialize _bag object
+    zod.version = version;
 
-    const defChecks = inst._zod.def.checks;
     // if inst is itself a checks.$ZodCheck, run it as a check
-    const checks: checks.$ZodCheck<never>[] = inst._zod.traits.has("$ZodCheck")
-      ? [inst as any, ...(defChecks ?? [])]
-      : defChecks?.length
-        ? [...defChecks]
-        : [];
-
-    for (const ch of checks) {
-      for (const fn of ch._zod.onattach) {
-        fn(inst);
-      }
-    }
+    const checks: checks.$ZodCheck<never>[] = zod.traits.has("$ZodCheck")
+      ? [inst as any, ...(def.checks ?? [])]
+      : (def.checks ?? []);
 
     // without checks, the constructor points `run` at the final `parse` once every initializer has run
     if (checks.length) {
-      const runChecks = (
-        payload: ParsePayload,
-        checks: checks.$ZodCheck<never>[],
-        ctx?: ParseContextInternal | undefined
-      ): util.MaybeAsync<ParsePayload> => {
-        if (payload.memo) return payload;
+      // checks all differ in shape, which makes a slow read, so one built by a constructor is held by its internals; a hand-written one may have its `_zod` replaced
+      const held: CheckLike[] = checks.map((ch) => {
+        const { _zod } = ch as any;
+        for (const fn of _zod.onattach) fn(inst);
+        return _zod.constr?.prototype === Object.getPrototypeOf(ch) ? { _zod } : ch;
+      });
+      zod.run = (payload, ctx) => {
+        if (ctx.skipChecks) return zod.parse(payload, ctx);
+        if (ctx.direction === "backward") return runBackward(payload, held, inst, ctx);
 
-        let isAborted = util.aborted(payload);
-
-        let asyncResult!: Promise<unknown> | undefined;
-        for (const ch of checks) {
-          if (ch._zod.def.when) {
-            // under validate a container that stopped early leaves its value unfinished
-            if (util.explicitlyAborted(payload) || (payload.stopped && ctx?.abortEarly)) continue;
-            const shouldRun = ch._zod.def.when(payload);
-            if (!shouldRun) continue;
-          } else if (isAborted) {
-            payload.stopped = true;
-            continue;
-          }
-          const currLen = payload.issues.length;
-          const _ = ch._zod.check(payload as any) as any as ParsePayload;
-
-          if (_ instanceof Promise && ctx?.async === false) {
-            throw new core.$ZodAsyncError();
-          }
-          if (asyncResult || _ instanceof Promise) {
-            asyncResult = (asyncResult ?? Promise.resolve()).then(async () => {
-              await _;
-              const nextLen = payload.issues.length;
-              if (nextLen === currLen) return;
-              util.attachSchema(payload.issues, currLen, inst);
-              if (!isAborted) isAborted = util.aborted(payload, currLen);
-            });
-          } else {
-            const nextLen = payload.issues.length;
-            if (nextLen === currLen) continue;
-            util.attachSchema(payload.issues, currLen, inst);
-            if (!isAborted) isAborted = util.aborted(payload, currLen);
-          }
-        }
-
-        if (asyncResult) {
-          return asyncResult.then(() => {
-            return payload;
-          });
-        }
-        return payload;
-      };
-
-      const handleCanaryResult = (canary: ParsePayload, payload: ParsePayload, ctx: ParseContextInternal) => {
-        // abort if the canary is aborted
-        if (util.aborted(canary)) return canary;
-
-        // run checks first, then
-        const checkResult = runChecks(payload, checks, ctx);
-        if (checkResult instanceof Promise) {
-          if (ctx.async === false) throw new core.$ZodAsyncError();
-          return checkResult.then((checkResult) => inst._zod.parse(checkResult, ctx));
-        }
-        return inst._zod.parse(checkResult, ctx);
-      };
-
-      inst._zod.run = (payload, ctx) => {
-        if (ctx.skipChecks) {
-          return inst._zod.parse(payload, ctx);
-        }
-        if (ctx.direction === "backward") {
-          // run canary initial pass (no checks)
-          const canary = inst._zod.parse({ value: payload.value, issues: [] }, { ...ctx, skipChecks: true });
-
-          if (canary instanceof Promise) {
-            return canary.then((canary) => {
-              return handleCanaryResult(canary, payload, ctx);
-            });
-          }
-
-          return handleCanaryResult(canary, payload, ctx);
-        }
-
-        // forward
-        const result = inst._zod.parse(payload, ctx);
+        const result = zod.parse(payload, ctx);
         if (result instanceof Promise) {
           if (ctx.async === false) throw new core.$ZodAsyncError();
-          return result.then((result) => runChecks(result, checks, ctx));
+          // copied, so a sync run allocates no closure scope
+          const context = ctx;
+          return result.then((result) => runChecks(result, held, inst, context));
         }
-
-        return runChecks(result, checks, ctx);
+        return runChecks(result, held, inst, ctx);
       };
     }
   },

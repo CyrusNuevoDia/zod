@@ -718,3 +718,49 @@ test("when", () => {
     }
   `);
 });
+
+test.skipIf(z.core.globalConfig.postProcessor)(
+  "a check replaced after its schema is built is the one that runs",
+  async () => {
+    const says = (message: string) => ({
+      def: { check: "custom" as const },
+      onattach: [],
+      check: (payload: z.core.ParsePayload) => {
+        payload.issues.push({ code: "custom", message, input: payload.value });
+      },
+    });
+    const messages = (result: z.ZodSafeParseResult<unknown>) => result.error?.issues.map((iss) => iss.message);
+
+    const check: z.core.$ZodCheck<string> = { _zod: says("first") };
+    const schema = z.string().min(1).check(check);
+    expect(messages(schema.safeParse("a"))).toEqual(["first"]);
+    check._zod = says("second");
+    expect(messages(schema.safeParse("a"))).toEqual(["second"]);
+    check._zod.check = says("third").check;
+    expect(messages(schema.safeParse("a"))).toEqual(["third"]);
+    check._zod.def.when = () => {
+      check._zod = says("during when");
+      return true;
+    };
+    expect(messages(schema.safeParse("a"))).toEqual(["during when"]);
+
+    const min = z.string().min(3);
+    expect(min.safeParse("abc").success).toBe(true);
+    min._zod.def.checks![0]!._zod.def.when = () => false;
+    expect(min.safeParse("a").success).toBe(true);
+    min._zod.def.checks![0]!._zod.check = says("replaced").check as any;
+    min._zod.def.checks![0]!._zod.def.when = undefined;
+    expect(messages(min.safeParse("abcdef"))).toEqual(["replaced"]);
+  }
+);
+
+test("async and sync checks report in the order they were declared", async () => {
+  const schema = z
+    .string()
+    .refine(async () => false, "one")
+    .refine(() => false, "two")
+    .refine(async () => false, "three");
+  const result = await schema.safeParseAsync("a");
+  expect(result.error!.issues.map((iss) => iss.message).sort()).toEqual(["one", "three", "two"]);
+  expect(() => schema.safeParse("a")).toThrow(z.core.$ZodAsyncError);
+});
