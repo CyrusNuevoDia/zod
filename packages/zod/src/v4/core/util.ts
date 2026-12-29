@@ -392,12 +392,7 @@ export function assignProp<T extends object, K extends PropertyKey>(
   prop: K,
   value: K extends keyof T ? T[K] : any
 ): void {
-  Object.defineProperty(target, prop, {
-    value,
-    writable: true,
-    enumerable: true,
-    configurable: true,
-  });
+  own(target, prop, value);
 }
 
 /** A def's `shape` accessor, carrying whichever object it currently answers from. */
@@ -976,8 +971,8 @@ export function prefixIssues(path: PropertyKey, issues: errors.$ZodRawIssue[]): 
 export function pushPrefixed(target: errors.$ZodRawIssue[], path: PropertyKey, issues: errors.$ZodRawIssue[]): void {
   // a loop, since spreading a long list into push() overflows the stack
   for (const iss of issues) {
-    (iss as any).path ??= [];
-    (iss as any).path.unshift(path);
+    if (iss.path != null) iss.path.unshift(path);
+    else (iss as any).path = [path];
     target.push(iss);
   }
 }
@@ -1001,10 +996,10 @@ export function sizeCaps(defChecks: checks.$ZodCheck<never>[] | undefined): [num
   return caps;
 }
 
-export function attachSchema(issues: errors.$ZodRawIssue[], start: number, inst: schemas.$ZodType): void {
+export function attachSchema(issues: errors.$ZodRawIssue[], start: number, inst: schemas.$ZodType | undefined): void {
   for (let i = start; i < issues.length; i++) {
     const iss = issues[i] as any;
-    iss.schema ??= inst;
+    if (inst) iss.schema ??= inst;
     // a check may push a path it reuses across parses, and receivers prefix it in place
     if (iss.path) iss.path = iss.path.slice();
   }
@@ -1012,10 +1007,7 @@ export function attachSchema(issues: errors.$ZodRawIssue[], start: number, inst:
 
 /** Gives each issue from `start` on its own path, since receivers prefix a path in place. */
 export function ownPaths(issues: errors.$ZodRawIssue[], start: number): void {
-  for (let i = start; i < issues.length; i++) {
-    const iss = issues[i] as any;
-    if (iss.path) iss.path = iss.path.slice();
-  }
+  attachSchema(issues, start, undefined);
 }
 
 export function finalizeIssue(
@@ -1249,6 +1241,20 @@ export /*@__NO_SIDE_EFFECTS__*/ function derived<T>(
     });
   }
   return table;
+}
+
+/** @internal */
+export function lazyMethod<T extends object>(proto: object, key: string, make: (self: T) => unknown) {
+  Object.defineProperty(proto, key, {
+    configurable: true,
+    enumerable: false,
+    get(this: T) {
+      return hide(this, key, make(this));
+    },
+    set(this: T, value: unknown) {
+      hide(this, key, value);
+    },
+  });
 }
 
 function defineBound(proto: object, key: PropertyKey, fn: AnyFunc): void {

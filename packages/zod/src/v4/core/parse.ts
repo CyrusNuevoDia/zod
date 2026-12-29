@@ -221,7 +221,7 @@ export type $Encode = <T extends schemas.$ZodType>(
 export const _encode: (_Err: $ZodErrorClass) => $Encode = (_Err) => {
   const parse = _parse(_Err);
   const fn: $Encode = (schema, value, _ctx, _params) => {
-    const ctx = _ctx ? { ..._ctx, direction: "backward" as const } : { direction: "backward" as const };
+    const ctx = { ..._ctx, direction: "backward" as const };
     return parse(schema, value, ctx as any, finalizeParams(fn, _params)) as any;
   };
   return fn;
@@ -256,7 +256,7 @@ export type $EncodeAsync = <T extends schemas.$ZodType>(
 export const _encodeAsync: (_Err: $ZodErrorClass) => $EncodeAsync = (_Err) => {
   const parseAsync = _parseAsync(_Err);
   const fn: $EncodeAsync = async (schema, value, _ctx, _params) => {
-    const ctx = _ctx ? { ..._ctx, direction: "backward" as const } : { direction: "backward" as const };
+    const ctx = { ..._ctx, direction: "backward" as const };
     return (await parseAsync(schema, value, ctx as any, finalizeParams(fn, _params))) as any;
   };
   return fn;
@@ -290,7 +290,7 @@ export type $SafeEncode = <T extends schemas.$ZodType>(
 export const _safeEncode: (_Err: $ZodErrorClass) => $SafeEncode = (_Err) => {
   const safeParse = _safeParse(_Err);
   return (schema, value, _ctx) => {
-    const ctx = _ctx ? { ..._ctx, direction: "backward" as const } : { direction: "backward" as const };
+    const ctx = { ..._ctx, direction: "backward" as const };
     return safeParse(schema, value, ctx as any) as any;
   };
 };
@@ -316,7 +316,7 @@ export type $SafeEncodeAsync = <T extends schemas.$ZodType>(
 export const _safeEncodeAsync: (_Err: $ZodErrorClass) => $SafeEncodeAsync = (_Err) => {
   const safeParseAsync = _safeParseAsync(_Err);
   return async (schema, value, _ctx) => {
-    const ctx = _ctx ? { ..._ctx, direction: "backward" as const } : { direction: "backward" as const };
+    const ctx = { ..._ctx, direction: "backward" as const };
     return safeParseAsync(schema, value, ctx as any) as any;
   };
 };

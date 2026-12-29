@@ -237,17 +237,15 @@ export interface $ZodError<T = unknown> extends Error {
  * cheap; the computed message is cached on the internals object. The
  * setter preserves plain assignment semantics for consumers that
  * overwrite `message`. */
-function _getMessage(this: $ZodError): string {
-  const internals = this._zod as { def: $ZodIssue[]; message?: string };
-  internals.message ??= util.stringifyIssues(internals.def);
-  return internals.message;
-}
-function _setMessage(this: $ZodError, value: string): void {
-  (this._zod as { message?: string }).message = value;
-}
 const _messageDesc: PropertyDescriptor = {
-  get: _getMessage,
-  set: _setMessage,
+  get(this: $ZodError) {
+    const zod = this._zod as { def: $ZodIssue[]; message?: string };
+    zod.message ??= util.stringifyIssues(zod.def);
+    return zod.message;
+  },
+  set(this: $ZodError, value: string) {
+    (this._zod as { message?: string }).message = value;
+  },
   enumerable: true,
   configurable: true,
 };
@@ -268,20 +266,11 @@ const initializer = (inst: $ZodError, def: $ZodIssue[]): void => {
   const proto = Object.getPrototypeOf(inst);
   if (!_installedToString.has(proto)) {
     _installedToString.add(proto);
-    Object.defineProperty(proto, "toString", {
-      configurable: true,
-      enumerable: false,
-      get(this: $ZodError) {
-        return util.hide(this, "toString", () => this.message);
-      },
-      set(this: $ZodError, value: unknown) {
-        util.hide(this, "toString", value);
-      },
-    });
+    util.lazyMethod<$ZodError>(proto, "toString", (self) => () => self.message);
   }
 };
 
-export const $ZodError: $constructor<$ZodError> = $constructor("$ZodError", initializer);
+export const $ZodError: $constructor<$ZodError> = /*@__PURE__*/ $constructor("$ZodError", initializer);
 interface $ZodRealError<T = any> extends $ZodError<T> {}
 export const $ZodRealError: $constructor<$ZodRealError> = $constructor("$ZodError", initializer, undefined, {
   Parent: Error,
@@ -298,20 +287,6 @@ type _FlattenedError<T, U = string> = {
   };
 };
 
-/** Get-or-create `obj[key]` as an own data property. A path segment naming an inherited member
- * ("toString", "constructor") would otherwise read through to the prototype, and assigning
- * "__proto__" would hit the setter instead of creating a key. */
-function node<T>(obj: any, key: PropertyKey, make: () => T): T {
-  if (!Object.prototype.hasOwnProperty.call(obj, key)) {
-    if (key === "__proto__") {
-      Object.defineProperty(obj, key, { value: make(), writable: true, enumerable: true, configurable: true });
-    } else {
-      obj[key] = make();
-    }
-  }
-  return obj[key];
-}
-
 /** A `ZodError`, a failed `safeParse` result, or anything else carrying issues. */
 type _IssueSource<T> = {
   readonly issues: readonly $ZodIssue[];
@@ -326,7 +301,12 @@ export function flattenError<T, U>(error: _IssueSource<T>, mapper = (issue: $Zod
   const formErrors: U[] = [];
   for (const sub of error.issues) {
     if (sub.path.length > 0) {
-      node<U[]>(fieldErrors, sub.path[0]!, () => []).push(mapper(sub));
+      const key = sub.path[0]!;
+      if (!Object.prototype.hasOwnProperty.call(fieldErrors, key)) {
+        if (key === "__proto__") util.own(fieldErrors, key, []);
+        else fieldErrors[key] = [];
+      }
+      fieldErrors[key].push(mapper(sub));
     } else {
       formErrors.push(mapper(sub));
     }
@@ -350,58 +330,25 @@ export function formatError<T>(error: _IssueSource<T>): $ZodFormattedError<T>;
 export function formatError<T, U>(error: _IssueSource<T>, mapper?: (issue: $ZodIssue) => U): $ZodFormattedError<T, U>;
 export function formatError<T, U>(error: _IssueSource<T>, mapper = (issue: $ZodIssue) => issue.message as U) {
   const fieldErrors: $ZodFormattedError<T> = { _errors: [] } as any;
-  const processError = (error: { readonly issues: readonly $ZodIssue[] }, path: PropertyKey[] = []) => {
-    for (const issue of error.issues) {
+  const processError = (issues: readonly $ZodIssue[], path: PropertyKey[] = []) => {
+    for (const issue of issues) {
       if (issue.code === "invalid_union" && issue.errors.length) {
-        issue.errors.map((issues) => processError({ issues }, [...path, ...issue.path]));
-      } else if (issue.code === "invalid_key") {
-        processError({ issues: issue.issues }, [...path, ...issue.path]);
-      } else if (issue.code === "invalid_element") {
-        processError({ issues: issue.issues }, [...path, ...issue.path]);
+        issue.errors.map((issues) => processError(issues, [...path, ...issue.path]));
+      } else if (issue.code === "invalid_key" || issue.code === "invalid_element") {
+        processError(issue.issues, [...path, ...issue.path]);
       } else {
-        const fullpath = [...path, ...issue.path];
-        if (fullpath.length === 0) {
-          (fieldErrors as any)._errors.push(mapper(issue));
-        } else {
-          let curr: any = fieldErrors;
-          let i = 0;
-          while (i < fullpath.length) {
-            const el = fullpath[i]!;
-            const terminal = i === fullpath.length - 1;
-
-            // `_errors` is reserved by this legacy format, so merge a matching path segment into the current node instead of treating its array as a child.
-            if (el === "_errors") {
-              if (terminal) curr._errors.push(mapper(issue));
-              i++;
-              continue;
-            }
-
-            // A path element may collide with an inherited property name such as
-            // "__proto__" or "constructor". Truthiness checks read the prototype
-            // (so no node is created, then ._errors.push throws), and bracket
-            // assignment of "__proto__" hits the setter instead of creating an
-            // own key. Guard the read with hasOwnProperty and create the node
-            // with defineProperty so any path element becomes a real own key.
-            if (!Object.prototype.hasOwnProperty.call(curr, el)) {
-              Object.defineProperty(curr, el, {
-                value: { _errors: [] },
-                enumerable: true,
-                writable: true,
-                configurable: true,
-              });
-            }
-            const node = curr[el];
-            if (terminal) {
-              node._errors.push(mapper(issue));
-            }
-            curr = node;
-            i++;
-          }
+        let curr: any = fieldErrors;
+        for (const el of [...path, ...issue.path]) {
+          // the legacy format merges a path named `_errors` into its parent
+          if (el === "_errors") continue;
+          if (!Object.prototype.hasOwnProperty.call(curr, el)) util.own(curr, el, { _errors: [] });
+          curr = curr[el];
         }
+        curr._errors.push(mapper(issue));
       }
     }
   };
-  processError(error);
+  processError(error.issues);
   return fieldErrors;
 }
 
@@ -427,37 +374,16 @@ export function treeifyError<T, U>(error: _IssueSource<T>, mapper = (issue: $Zod
       if (issue.code === "invalid_union" && issue.errors.length) {
         // regular union error
         issue.errors.map((issues) => processError({ issues }, [...path, ...issue.path]));
-      } else if (issue.code === "invalid_key") {
-        processError({ issues: issue.issues }, [...path, ...issue.path]);
-      } else if (issue.code === "invalid_element") {
+      } else if (issue.code === "invalid_key" || issue.code === "invalid_element") {
         processError({ issues: issue.issues }, [...path, ...issue.path]);
       } else {
-        const fullpath = [...path, ...issue.path];
-        if (fullpath.length === 0) {
-          result.errors.push(mapper(issue));
-          continue;
-        }
-
         let curr: any = result;
-        let i = 0;
-        while (i < fullpath.length) {
-          const el = fullpath[i]!;
-
-          const terminal = i === fullpath.length - 1;
+        for (const el of [...path, ...issue.path]) {
           if (typeof el === "string") {
             curr.properties ??= {};
-            // el may collide with an inherited property name ("__proto__",
-            // "constructor", ...); ??= reads the prototype so the node is never
-            // created and curr.errors.push throws. Guard with hasOwnProperty and
-            // create the node with defineProperty so "__proto__" becomes a real
-            // own key rather than invoking the prototype setter.
+            // define inherited names such as __proto__ as own keys
             if (!Object.prototype.hasOwnProperty.call(curr.properties, el)) {
-              Object.defineProperty(curr.properties, el, {
-                value: { errors: [] },
-                enumerable: true,
-                writable: true,
-                configurable: true,
-              });
+              util.own(curr.properties, el, { errors: [] });
             }
             curr = curr.properties[el];
           } else {
@@ -465,13 +391,8 @@ export function treeifyError<T, U>(error: _IssueSource<T>, mapper = (issue: $Zod
             curr.items[el] ??= { errors: [] };
             curr = curr.items[el];
           }
-
-          if (terminal) {
-            curr.errors.push(mapper(issue));
-          }
-
-          i++;
         }
+        curr.errors.push(mapper(issue));
       }
     }
   };

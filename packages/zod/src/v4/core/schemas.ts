@@ -264,17 +264,14 @@ const runBackward = (payload: ParsePayload, checks: CheckLike[], inst: $ZodType,
 export const $ZodType: core.$constructor<$ZodType> = /*@__PURE__*/ core.$constructor<$ZodType>(
   "$ZodType",
   (inst, def) => {
-    inst ??= {} as any;
-
     const zod = inst._zod;
     zod.def = def; // set _def property
     zod.bag = zod.bag || {}; // initialize _bag object
     zod.version = version;
 
     // if inst is itself a checks.$ZodCheck, run it as a check
-    const checks: checks.$ZodCheck<never>[] = zod.traits.has("$ZodCheck")
-      ? [inst as any, ...(def.checks ?? [])]
-      : (def.checks ?? []);
+    const list = def.checks ?? [];
+    const checks = zod.traits.has("$ZodCheck") ? [inst as any, ...list] : list;
 
     // without checks, the constructor points `run` at the final `parse` once every initializer has run
     if (checks.length) {
@@ -331,11 +328,6 @@ export const $ZodType: core.$constructor<$ZodType> = /*@__PURE__*/ core.$constru
 const toStandardResult = (r: ParsePayload, ctx: ParseContextInternal) =>
   r.issues.length ? { issues: r.issues.map((iss) => util.finalizeIssue(iss, ctx, core.config())) } : { value: r.value };
 
-async function validateAsync(inst: $ZodType, value: unknown) {
-  const ctx: ParseContextInternal = { async: true };
-  return toStandardResult((await inst._zod.run({ value, issues: [] }, ctx)) as ParsePayload, ctx);
-}
-
 export function standardProps(inst: $ZodType): StandardSchemaV1.Props<any, any> {
   return {
     validate: (value: unknown) => {
@@ -345,7 +337,10 @@ export function standardProps(inst: $ZodType): StandardSchemaV1.Props<any, any> 
         if (!(r instanceof Promise)) return toStandardResult(r, ctx);
       } catch (_) {}
       // async function so a synchronously throwing check rejects instead of escaping validate
-      return validateAsync(inst, value);
+      return (async () => {
+        const ctx: ParseContextInternal = { async: true };
+        return toStandardResult(await inst._zod.run({ value, issues: [] }, ctx), ctx);
+      })();
     },
     vendor: "zod",
     version: 1 as const,
@@ -1341,18 +1336,7 @@ export const $ZodNumber: core.$constructor<$ZodNumber> = /*@__PURE__*/ core.$con
         payload.value = Number(payload.value);
       } catch (_) {}
     const input = payload.value;
-    if (typeof input === "number" && !Number.isNaN(input) && Number.isFinite(input)) {
-      return payload;
-    }
-
-    const received =
-      typeof input === "number"
-        ? Number.isNaN(input)
-          ? "NaN"
-          : !Number.isFinite(input)
-            ? String(input)
-            : undefined
-        : undefined;
+    if (Number.isFinite(input)) return payload;
 
     payload.issues.push({
       expected: "number",
@@ -1360,7 +1344,7 @@ export const $ZodNumber: core.$constructor<$ZodNumber> = /*@__PURE__*/ core.$con
 
       input,
       inst,
-      ...(received ? { received } : {}),
+      ...(typeof input === "number" ? { received: String(input) } : {}),
     });
     return payload;
   };
@@ -1882,7 +1866,11 @@ const arraySize = (input: unknown): number => (Array.isArray(input) ? input.leng
 const mapSize = (input: unknown): number => (input instanceof Map ? input.size : -1);
 const setSize = (input: unknown): number => (input instanceof Set ? input.size : -1);
 
-// out of line, so a container's loop allocates no closure scope per item
+function finish(payload: ParsePayload, proms: Promise<unknown>[]) {
+  return proms.length ? Promise.all(proms).then(() => payload) : payload;
+}
+
+// avoid allocating a closure scope per item in the container loop
 function later<K, A, B, C>(
   proms: Promise<unknown>[],
   result: Promise<ParsePayload>,
@@ -1924,7 +1912,8 @@ export const $ZodArray: core.$constructor<$ZodArray> = /*@__PURE__*/ core.$const
       return payload;
     }
 
-    payload.value = memo ? memo.alloc(inst, payload, Array(input.length), ctx) : Array(input.length);
+    const output = Array(input.length);
+    payload.value = memo ? memo.alloc(inst, payload, output, ctx) : output;
     const proms: Promise<any>[] = [];
     const abortEarly = ctx?.abortEarly;
     for (let i = 0; i < input.length; i++) {
@@ -1946,21 +1935,18 @@ export const $ZodArray: core.$constructor<$ZodArray> = /*@__PURE__*/ core.$const
 
       if (result instanceof Promise) {
         later(proms, result, handleArrayResult, payload, i);
-      } else {
-        handleArrayResult(result, payload, i);
-        // the element's payload is authoritative here, since handleArrayResult forwards every issue; an object's is not, because it drops a failed absent optional
-        if (abortEarly && result.issues.length !== 0 && util.aborted(result)) {
-          payload.stopped = true;
-          break;
-        }
+        continue;
+      }
+      handleArrayResult(result, payload, i);
+      // the element's payload is authoritative here, since handleArrayResult forwards every issue; an object's is not, because it drops a failed absent optional
+      if (abortEarly && result.issues.length && util.aborted(result)) {
+        payload.stopped = true;
+        break;
       }
     }
 
-    if (proms.length) {
-      return Promise.all(proms).then(() => payload);
-    }
-
-    return payload; //handleArrayResultsAsync(parseResults, final);
+    if (proms.length) return Promise.all(proms).then(() => payload);
+    return payload;
   };
   capSize(inst, arraySize);
 });
@@ -2044,36 +2030,16 @@ export function handlePropertyResult(
   optout: "optional" | undefined,
   isPresent = key in input
 ): void {
-  const isOptionalOut = optout === "optional";
-  // The middle rung means "absence permitted, nothing supplied in its place", so an absent key contributes nothing — whatever the schema made of `undefined` is invented, not substituted. Only `optional` reaches this with a value: `defaulted` substitutes, and a schema that isn't optional-out has to keep the key.
-  if (!isPresent && isOptionalOut && optin === "optional") {
+  if (!isPresent && optout === "optional" && optin) {
+    if (optin === "optional" || result.issues.length) return;
+  }
+  if (result.issues.length) util.pushPrefixed(final.issues, key, result.issues);
+  if (!isPresent && !optin) {
+    if (!result.issues.length)
+      final.issues.push({ code: "invalid_type", expected: "nonoptional", input: undefined, path: [key] });
     return;
   }
-  if (result.issues.length) {
-    // For optional-in/out schemas, ignore errors on absent keys.
-    if (optin !== undefined && isOptionalOut && !isPresent) {
-      return;
-    }
-    util.pushPrefixed(final.issues, key, result.issues);
-  }
-
-  if (!isPresent && optin === undefined) {
-    if (!result.issues.length) {
-      final.issues.push({
-        code: "invalid_type",
-        expected: "nonoptional",
-        input: undefined,
-        path: [key],
-      });
-    }
-    return;
-  }
-
-  if (result.value === undefined) {
-    if (isPresent || (optin === "defaulted" && !isOptionalOut)) {
-      (final.value as any)[key] = undefined;
-    }
-  } else {
+  if (isPresent || result.value !== undefined || (optin === "defaulted" && optout !== "optional")) {
     (final.value as any)[key] = result.value;
   }
 }
@@ -2142,7 +2108,10 @@ function normalizeDef(def: $ZodObjectDef) {
       throw new Error(`Invalid element at key "${String(k)}": expected a Zod schema`);
     }
   }
-  const okeys = util.optionalKeys(def.shape);
+  // preserve the order in which lazy fields resolve on the first parse
+  for (const key of keys) {
+    if (def.shape[key]!._zod.optin !== undefined) void def.shape[key]!._zod.optout;
+  }
 
   return {
     ...def,
@@ -2150,8 +2119,6 @@ function normalizeDef(def: $ZodObjectDef) {
     symbolKeys,
     // string-only: handleCatchall matches it against `for...in`, which never yields a symbol
     keySet: new Set(keys),
-    numKeys: keys.length,
-    optionalKeys: new Set(okeys),
   };
 }
 
@@ -2195,15 +2162,11 @@ function handleCatchall(
     }
     // Must precede the __proto__ branch: a declared key is not unrecognized, even though the shape loop deliberately strips __proto__ from the parsed output.
     if (keySet.has(key)) continue;
-    // Don't copy an undeclared __proto__ into the result; assignment to a plain {} would replace the result prototype. But in strict mode it is still an unknown key, so report it before skipping.
-    if (key === "__proto__") {
-      if (t === "never") unrecognized.push(key);
-      continue;
-    }
     if (t === "never") {
       unrecognized.push(key);
       continue;
     }
+    if (key === "__proto__") continue;
     const r = _catchall.run({ value: input[key], issues: [] }, ctx);
 
     if (r instanceof Promise) {
@@ -2224,10 +2187,7 @@ function handleCatchall(
     });
   }
 
-  if (!proms.length) return payload;
-  return Promise.all(proms).then(() => {
-    return payload;
-  });
+  return finish(payload, proms);
 }
 
 export const $ZodObject: core.$constructor<$ZodObject> = /*@__PURE__*/ core.$constructor("$ZodObject", (inst, def) => {
@@ -2314,55 +2274,34 @@ export const $ZodObject: core.$constructor<$ZodObject> = /*@__PURE__*/ core.$con
       const r = run.call(zod, { value, issues: [] }, ctx);
       if (r instanceof Promise) {
         later(proms, r, handlePropertyResult, payload, key, input, optin, optout);
-      } else {
-        handlePropertyResult(r, payload, key, input, optin, optout);
+        continue;
       }
+      handlePropertyResult(r, payload, key, input, optin, optout);
     }
 
-    if (!catchall) {
-      return proms.length ? Promise.all(proms).then(() => payload) : payload;
-    }
+    if (!catchall) return proms.length ? Promise.all(proms).then(() => payload) : payload;
 
     return handleCatchall(proms, input, payload, ctx, norm, inst, abortEarly === true);
   };
 });
 
-// moves a key's issues onto the object's payload under that key; true when an `abortEarly` parse stops there
+// moves a key's issues onto the object's payload, or reports the key missing without a `result`; true when an `abortEarly` parse stops there
+
+// `result` is last so a missing key's call stays short, or wide parsers outgrow what v8 optimizes
 function keyIssues(
   payload: ParsePayload,
-  result: ParsePayload,
   key: PropertyKey,
   ctx: ParseContextInternal | undefined,
-  out: object
+  out: object,
+  result?: ParsePayload
 ): boolean {
-  // the issues alone decide, as in the interpreted path: a pipe flags `aborted` on issues that still continue
-  let stop = false;
-  for (const iss of result.issues as { path?: PropertyKey[]; continue?: boolean }[]) {
-    if (iss.path) iss.path.unshift(key);
-    else iss.path = [key];
-    payload.issues.push(iss as errors.$ZodRawIssue);
-    if (iss.continue !== true) stop = true;
-  }
-  if (!stop || !ctx?.abortEarly) return false;
+  const start = payload.issues.length;
+  if (result) util.pushPrefixed(payload.issues, key, result.issues);
+  else payload.issues.push({ code: "invalid_type", expected: "nonoptional", input: undefined, path: [key] });
+  if (!ctx?.abortEarly || !util.aborted(payload, start)) return false;
   payload.value = out;
   payload.stopped = true;
   return true;
-}
-
-// reports a required key the input lacks; true when an `abortEarly` parse stops there
-function keyMissing(
-  payload: ParsePayload,
-  key: PropertyKey,
-  ctx: ParseContextInternal | undefined,
-  out: object
-): boolean {
-  payload.issues.push({ code: "invalid_type", expected: "nonoptional", input: undefined, path: [key] } as any);
-  if (ctx?.abortEarly) {
-    payload.value = out;
-    payload.stopped = true;
-    return true;
-  }
-  return false;
 }
 
 export const $ZodObjectJIT: core.$constructor<$ZodObject> = /*@__PURE__*/ core.$constructor(
@@ -2374,40 +2313,43 @@ export const $ZodObjectJIT: core.$constructor<$ZodObject> = /*@__PURE__*/ core.$
     const superParse = inst._zod.parse;
     const memo = core.globalConfig.memoizer;
 
+    let norm: NormalizedDef;
     const generateFastpass = (shape: any) => {
-      const { allKeys, symbolKeys: syms } = normalized(def);
+      norm = normalized(def);
+      const syms = norm.symbolKeys;
       // a symbol has no source literal, so it is read as `syms[i]` off the closed-over scope
-      const doc = new Doc(["payload", "ctx"], { shape, inst, memo, syms, fail: keyIssues, missing: keyMissing });
+      const doc = new Doc(["payload", "ctx"], { shape, inst, memo, syms, fail: keyIssues });
 
       doc.write(`const input = payload.value;`);
       // newResult must land before an early return: a catchall runs after this and would otherwise write onto the caller's input
       doc.write(memo ? `const newResult = memo.alloc(inst, payload, {}, ctx);` : `const newResult = {};`);
       doc.write(`let run;`);
-      for (let i = 0; i < allKeys.length; i++) {
-        const key = allKeys[i]!;
+      for (const [i, key] of norm.allKeys.entries()) {
         if (key === "__proto__") continue;
         const id = `key_${i}`;
         const k = typeof key === "symbol" ? `syms[${syms.indexOf(key)}]` : util.esc(key);
-        const optin = shape[key]._zod.optin;
-        const fail = `${id}.issues.length && fail(payload, ${id}, ${k}, ctx, newResult)`;
+        const field = `shape[${k}]._zod`;
+        const zod = shape[key]._zod;
+        const optin = zod.optin;
+        const fail = `${id}.issues.length && fail(payload, ${k}, ctx, newResult, ${id})`;
 
         // wide parsers exceed engine limits and asymmetric optional keys need the full assignment logic
         const ask =
-          allKeys.length <= 160 &&
-          (!optin || (optin === "optional") === (shape[key]._zod.optout === "optional")) &&
-          (shape[key]._zod.run as util.Predicated).is;
+          norm.allKeys.length <= 160 &&
+          (!optin || (optin === "optional") === (zod.optout === "optional")) &&
+          zod.run.is;
         if (ask) {
           // reuse the input local to limit stack growth in recursive objects
-          doc.write(`run = shape[${k}]._zod.run;
+          doc.write(`run = ${field}.run;
 let ${id} = input[${k}];
 if (run.of !== run || !run.is(${id})) {
-${id} = run.call(shape[${k}]._zod, { value: ${id}, issues: [] }, ctx);`);
-        } else doc.write(`const ${id} = shape[${k}]._zod.run({ value: input[${k}], issues: [] }, ctx);`);
+${id} = run.call(${field}, { value: ${id}, issues: [] }, ctx);`);
+        } else doc.write(`const ${id} = ${field}.run({ value: input[${k}], issues: [] }, ctx);`);
         if (optin === undefined) {
           doc.write(`const ${id}_present = ${k} in input;
-if (${id}.issues.length ? fail(payload, ${id}, ${k}, ctx, newResult) : !${id}_present && missing(payload, ${k}, ctx, newResult)) return payload;
+if (${id}.issues.length ? fail(payload, ${k}, ctx, newResult, ${id}) : !${id}_present && fail(payload, ${k}, ctx, newResult)) return payload;
 if (${id}_present) newResult[${k}] = ${id}.value;`);
-        } else if (shape[key]._zod.optout === "optional") {
+        } else if (zod.optout === "optional") {
           // like the interpreted path: an absent key that failed contributes nothing, and on the `optional` rung neither does one that passed
           const assign = optin === "optional" ? `${id}_present` : `${id}.value !== undefined || ${id}_present`;
           doc.write(`const ${id}_present = ${k} in input;
@@ -2425,8 +2367,8 @@ if (!${id}.issues.length || ${id}_present) {
         }
         if (ask) {
           const guard = optin === "defaulted" ? "" : `if (${k} in input)`;
-          const absent = optin ? "" : `else if (missing(payload, ${k}, ctx, newResult)) return payload;`;
-          doc.write(`} else ${guard} newResult[${k}] = ${id}; ${absent}`);
+          const missing = optin ? "" : `else if (fail(payload, ${k}, ctx, newResult)) return payload;`;
+          doc.write(`} else ${guard} newResult[${k}] = ${id}; ${missing}`);
         }
       }
 
@@ -2443,8 +2385,6 @@ if (!${id}.issues.length || ${id}_present) {
     const isObject = util.isObject;
     const jit = !core.globalConfig.jitless;
     const catchall = def.catchall;
-
-    let value: NormalizedDef | undefined;
 
     inst._zod.parse = (payload, ctx) => {
       if (jit && ctx?.async === false && ctx.jitless !== true && (fastpass || (warm-- <= 0 && util.allowsEval.value))) {
@@ -2464,8 +2404,7 @@ if (!${id}.issues.length || ${id}_present) {
         payload = fastpass(payload, ctx);
 
         if (!catchall) return payload;
-        value ??= normalized(def);
-        return handleCatchall([], input, payload, ctx, value, inst, ctx.abortEarly === true);
+        return handleCatchall([], input, payload, ctx, norm, inst, ctx.abortEarly === true);
       }
 
       return superParse(payload, ctx);
@@ -2585,13 +2524,9 @@ export const $ZodUnion: core.$constructor<$ZodUnion> = /*@__PURE__*/ core.$const
         },
         ctx
       );
-      if (result instanceof Promise) {
-        results.push(result);
-        async = true;
-      } else {
-        if (result.issues.length === 0) return result;
-        results.push(result);
-      }
+      if (result instanceof Promise) async = true;
+      else if (!result.issues.length) return result;
+      results.push(result);
     }
 
     if (!async) return handleUnionResults(results as ParsePayload[], payload, inst, ctx);
@@ -2747,12 +2682,15 @@ export function getDiscriminatedOption<
   return option as any;
 }
 
+function invalidOption(index: number): never {
+  throw new Error(`Invalid discriminated union option at index "${index}"`);
+}
+
 function discriminatorMap(def: $ZodDiscriminatedUnionDef<readonly SomeType[]>): Map<util.Primitive, $ZodType | null> {
   const map = new Map<util.Primitive, $ZodType | null>();
   for (const option of def.options as readonly $ZodType[]) {
     const values = option._zod.propValues?.[def.discriminator];
-    if (!values || values.size === 0)
-      throw new Error(`Invalid discriminated union option at index "${def.options.indexOf(option)}"`);
+    if (!values || values.size === 0) invalidOption(def.options.indexOf(option));
     for (const value of values) {
       if (map.has(value)) {
         if (value !== undefined) throw new Error(`Duplicate discriminator value "${String(value)}"`);
@@ -2786,8 +2724,7 @@ export const $ZodDiscriminatedUnion: core.$constructor<$ZodDiscriminatedUnion> =
       let undefinedCount = 0;
       for (const option of zod.def.options) {
         const pv = option._zod.propValues;
-        if (!pv || Object.keys(pv).length === 0)
-          throw new Error(`Invalid discriminated union option at index "${zod.def.options.indexOf(option)}"`);
+        if (!pv || Object.keys(pv).length === 0) invalidOption(zod.def.options.indexOf(option));
         if (pv[zod.def.discriminator]?.has(undefined)) undefinedCount++;
         for (const [k, v] of Object.entries(pv!)) {
           if (!Object.prototype.hasOwnProperty.call(propValues, k)) {
@@ -2806,7 +2743,7 @@ export const $ZodDiscriminatedUnion: core.$constructor<$ZodDiscriminatedUnion> =
     def.options.forEach((option, i) => {
       const propShape = util.rawShape(option._zod.def);
       if (propShape && !Object.prototype.hasOwnProperty.call(propShape, def.discriminator)) {
-        throw new Error(`Invalid discriminated union option at index "${i}"`);
+        invalidOption(i);
       }
     });
 
@@ -2825,7 +2762,7 @@ export const $ZodDiscriminatedUnion: core.$constructor<$ZodDiscriminatedUnion> =
         return payload;
       }
 
-      const value = input?.[def.discriminator];
+      const value = input[def.discriminator];
       const opt = disc.value.get(value as util.Primitive);
       // forward metadata cannot choose an encoder for an absent tag
       if (opt && (value !== undefined || ctx.direction !== "backward")) {
@@ -3380,8 +3317,10 @@ export const $ZodRecord: core.$constructor<$ZodRecord> = /*@__PURE__*/ core.$con
     const proms: Promise<any>[] = [];
 
     const values = def.keyType._zod.values;
-    if (values && !def.partial) {
-      payload.value = memo ? memo.alloc(inst, payload, {}, ctx) : {};
+    let unrecognized: string[] | undefined;
+    const exhaustive = values && !def.partial;
+    payload.value = memo ? memo.alloc(inst, payload, {}, ctx) : {};
+    if (exhaustive) {
       const recordKeys = new Set<string | symbol>();
       for (const key of values) {
         if (typeof key === "string" || typeof key === "number" || typeof key === "symbol") {
@@ -3415,7 +3354,6 @@ export const $ZodRecord: core.$constructor<$ZodRecord> = /*@__PURE__*/ core.$con
         }
       }
 
-      let unrecognized!: string[];
       for (const key in input) {
         if (!recordKeys.has(key)) {
           if (def.mode === "loose") {
@@ -3423,26 +3361,13 @@ export const $ZodRecord: core.$constructor<$ZodRecord> = /*@__PURE__*/ core.$con
             if (key === "__proto__") continue;
             payload.value[key] = input[key];
           } else {
-            unrecognized = unrecognized ?? [];
+            unrecognized ??= [];
             unrecognized.push(key);
           }
         }
       }
-      if (unrecognized && unrecognized.length > 0) {
-        payload.issues.push({
-          code: "unrecognized_keys",
-
-          input,
-          inst,
-          keys: unrecognized,
-          continue: true,
-        });
-      }
     } else {
-      payload.value = memo ? memo.alloc(inst, payload, {}, ctx) : {};
       // An enumerable key schema declares which keys the record owns, so a key outside the set is unrecognized. A non-enumerable one (regex, refine) is a constraint every key must satisfy, so a failing key is invalid. Only the former is reconcilable against the other side of an intersection.
-      let unrecognized!: string[];
-      // Reflect.ownKeys for Symbol-key support; filter non-enumerable to match z.object()
       for (const key of Reflect.ownKeys(input)) {
         if (!Object.prototype.propertyIsEnumerable.call(input, key)) continue;
         const keyRun = def.keyType._zod.run as util.Predicated;
@@ -3471,7 +3396,7 @@ export const $ZodRecord: core.$constructor<$ZodRecord> = /*@__PURE__*/ core.$con
             // pass through unchanged, except __proto__, which would replace the result prototype
             if (key !== "__proto__") payload.value[key] = input[key];
           } else if (values) {
-            unrecognized = unrecognized ?? [];
+            unrecognized ??= [];
             unrecognized.push(key as string);
           } else {
             // Default "strict" behavior: error on invalid key
@@ -3505,23 +3430,12 @@ export const $ZodRecord: core.$constructor<$ZodRecord> = /*@__PURE__*/ core.$con
           handleEntryResult(result, payload, key, outKey);
         }
       }
-
-      if (unrecognized && unrecognized.length > 0) {
-        payload.issues.push({
-          code: "unrecognized_keys",
-
-          input,
-          inst,
-          keys: unrecognized,
-          continue: true,
-        });
-      }
     }
 
-    if (proms.length) {
-      return Promise.all(proms).then(() => payload);
+    if (unrecognized?.length) {
+      payload.issues.push({ code: "unrecognized_keys", input, inst, keys: unrecognized, continue: true });
     }
-    return payload;
+    return finish(payload, proms);
   };
 });
 
@@ -3595,8 +3509,7 @@ export const $ZodMap: core.$constructor<$ZodMap> = /*@__PURE__*/ core.$construct
       }
     }
 
-    if (proms.length) return Promise.all(proms).then(() => payload);
-    return payload;
+    return finish(payload, proms);
   };
   capSize(inst, mapSize);
 });
@@ -3701,8 +3614,7 @@ export const $ZodSet: core.$constructor<$ZodSet> = /*@__PURE__*/ core.$construct
       } else handleSetResult(result, payload);
     }
 
-    if (proms.length) return Promise.all(proms).then(() => payload);
-    return payload;
+    return finish(payload, proms);
   };
   capSize(inst, setSize);
 });

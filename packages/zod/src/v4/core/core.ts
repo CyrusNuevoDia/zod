@@ -44,25 +44,25 @@ function newError(Definition: new () => any): any {
   return new Definition();
 }
 
+function define(obj: object, key: PropertyKey, value: unknown) {
+  Object.defineProperty(obj, key, { value });
+}
+
 export /*@__NO_SIDE_EFFECTS__*/ function $constructor<T extends ZodTrait, D = T["_zod"]["def"]>(
   name: string,
   initializer: (inst: T, def: D) => void,
   /** This trait's members, installed once on every prototype that composes it. They cannot be declared in the initializer above: that runs per instance, and the prototype is shared. */
-  proto?: ProtoOf<T>,
+  protoMembers?: ProtoOf<T>,
   params?: $constructorParams
 ): $constructor<T, D> {
-  // Prototype for this constructor's `_zod` internals. Lazily-derived fields (`values`, `pattern`, `optin`, …) install here once rather than as an accessor on every instance.
-  const zodProto: any = {};
-
   // Assigning the fields in the constructor body is what gives instances in-object slots; building the object literally and reparenting it costs a second allocation and a generic property copy.
   function Internals(this: any, def: D) {
     this.def = def;
     this.constr = _;
     this.traits = new Set();
   }
-  Internals.prototype = zodProto;
+  Internals.prototype = {};
 
-  const protoMembers = proto;
   // One trait's members land on every prototype whose chain composes it, so the answer is per prototype rather than per trait.
   const initialized = protoMembers && new WeakSet<object>();
 
@@ -71,7 +71,7 @@ export /*@__NO_SIDE_EFFECTS__*/ function $constructor<T extends ZodTrait, D = T[
     let zod = inst._zod;
     if (!zod) {
       zod = new (Internals as any)(def);
-      Object.defineProperty(inst, "_zod", { value: zod });
+      define(inst, "_zod", zod);
     } else if (zod.traits.has(name)) {
       return;
     }
@@ -107,7 +107,7 @@ export /*@__NO_SIDE_EFFECTS__*/ function $constructor<T extends ZodTrait, D = T[
   let Definition: new () => any;
   if (params?.Parent) {
     Definition = class extends params.Parent {};
-    Object.defineProperty(Definition, "name", { value: name });
+    define(Definition, "name", name);
   }
 
   function _(this: any, def: D) {
@@ -131,14 +131,12 @@ export /*@__NO_SIDE_EFFECTS__*/ function $constructor<T extends ZodTrait, D = T[
     return inst;
   }
 
-  Object.defineProperty(_, "init", { value: init });
-  Object.defineProperty(_, Symbol.hasInstance, {
-    value: (inst: any) => {
-      if (params?.Parent && inst instanceof params.Parent) return true;
-      return inst?._zod?.traits?.has(name);
-    },
+  define(_, "init", init);
+  define(_, Symbol.hasInstance, (inst: any) => {
+    if (params?.Parent && inst instanceof params.Parent) return true;
+    return inst?._zod?.traits?.has(name);
   });
-  Object.defineProperty(_, "name", { value: name });
+  define(_, "name", name);
   return _ as any;
 }
 

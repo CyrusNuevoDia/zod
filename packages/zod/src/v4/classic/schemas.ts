@@ -280,7 +280,7 @@ export const ZodType: core.$constructor<ZodType> = /*@__PURE__*/ core.$construct
       return this.safeParse(null).success;
     },
     apply(fn, ...args) {
-      return args.length === 0 ? fn(this) : fn(this, ...args);
+      return fn(this, ...args);
     },
     // Overrides core's `~standard` to add `jsonSchema`. Must stay a prototype entry: redefining it per instance demotes instances to dictionary mode.
     get "~standard"(): ZodType["~standard"] {

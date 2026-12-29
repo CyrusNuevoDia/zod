@@ -48,8 +48,8 @@ const CEILINGS: Record<string, number> = {
   // Raised with no growth: importing `util` directly in mini only renames minified identifiers (2 bytes smaller minified) but gzips 1 byte larger, and main had zero headroom. Measured 3083 plus 17 headroom.
   // Also carries the non-enumerable `issues` on a failing `safeParse` result and the shared accessor that builds its `error` on first read: +45 / +40 / +35 measured from source. Measured 3113 locally plus 18 headroom.
   // Also carries the unused parameters that tell `z.serialize()` a string message from an error map: +5 / +8 / +4. Measured 3133 locally plus 18 headroom.
-  // Also carries the predicates a sync parse asks before building a payload, net of the shared check loop: +126 / +161 / +113. Measured 3259 / 3695 / 4804 locally plus 18 headroom.
-  "zod-mini-boolean": 3277,
+  // Also carries the predicates a sync parse asks before building a payload, net of simplified code: +58 / +64 / +14. Measured 3191 / 3598 / 4705 locally plus 18 headroom.
+  "zod-mini-boolean": 3209,
   // Also carries the code-point string length scan: `.min`/`.max`/`.length` on a string pulls in the surrogate walk.
   // Also carries the Standard Schema issue bag: a failing `~standard.validate` parses with a plain issue holder instead of constructing a ZodError. Measured 2974 / 3455 / 4540 locally plus 28 headroom.
   // Also carries the lazy `safeParse` error: a getter and a setter on the failing result, and the async wrapper that keeps a sync throw a rejection. Measured 3021 / 3497 / 4581 locally plus 18 headroom.
@@ -61,8 +61,8 @@ const CEILINGS: Record<string, number> = {
   // Also carries the `message` stringify that skips the bigint replacer unless a bigint throws, about +10 bytes. Measured 3472 locally plus 18 headroom.
   // Also carries the non-enumerable `issues` on a failing `safeParse` result and the shared accessor that builds its `error` on first read: +45 / +40 / +35 measured from source. Measured 3513 locally plus 18 headroom.
   // Also carries the unused parameters that tell `z.serialize()` a string message from an error map: +5 / +8 / +4. Measured 3534 locally plus 18 headroom.
-  // Also carries the predicates a sync parse asks before building a payload, net of the shared check loop: +126 / +161 / +113. Measured 3259 / 3695 / 4804 locally plus 18 headroom.
-  "zod-mini-string": 3713,
+  // Also carries the predicates a sync parse asks before building a payload, net of simplified code: +58 / +64 / +14. Measured 3191 / 3598 / 4705 locally plus 18 headroom.
+  "zod-mini-string": 3616,
   // Also carries the construction-time discriminator check, which writes a WeakMap entry from `$ZodObject`, so every bundle containing `z.object` pays for it whether or not it builds a discriminated union.
   // Also carries the declared symbol keys from #6448: `normalizeDef` collects the shape's own symbols and the parse loop walks them. Almost none of that is the `Reflect.ownKeys` conversions — reverting all eight of them measures a byte larger.
   // Also carries the memoizer seam from #6482: each container init reads `globalConfig.memoizer` and calls `attach`, which is what lets `zod/mini` opt into cycle support. Measured 4512 locally but 4533 on CI — the gzip stream differs across zlib builds — so the headroom rides on the CI number.
@@ -74,9 +74,8 @@ const CEILINGS: Record<string, number> = {
 
   // factory check snapshots on the check-only properties base measure 4654 gzip bytes plus 28 headroom
   // Also carries the `message` stringify that skips the bigint replacer unless a bigint throws, about +10 bytes. Measured 4687 locally plus 18 headroom.
-  // Also carries the predicates a sync parse asks before building a payload, net of the shared check loop: +126 / +161 / +113. Measured 3259 / 3695 / 4804 locally plus 18 headroom.
-  // Also carries the object and array loops asking first: +50. Measured 4854 locally plus 18 headroom.
-  "zod-mini-object": 4872,
+  // Also carries the predicates a sync parse asks before building a payload, net of simplified code: +58 / +64 / +14. Measured 3191 / 3598 / 4705 locally plus 18 headroom.
+  "zod-mini-object": 4723,
 };
 
 /**

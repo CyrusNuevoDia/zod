@@ -31,18 +31,16 @@ export class Doc {
       return;
     }
 
-    const content = arg as string;
-    const lines = content.split("\n").filter((x) => x);
+    const lines = (arg as string).split("\n").filter(Boolean);
     const minIndent = Math.min(...lines.map((x) => x.length - x.trimStart().length));
-    const dedented = lines.map((x) => x.slice(minIndent)).map((x) => " ".repeat(this.indent * 2) + x);
-    for (const line of dedented) {
-      this.content.push(line);
+    for (const line of lines) {
+      this.content.push(" ".repeat(this.indent * 2) + line.slice(minIndent));
     }
   }
 
   compile(): any {
     const F = Function;
-    const content = this?.content ?? [``];
+    const content = this.content ?? [];
     const factory = new F(
       ...Object.keys(this.closed),
       `return function (${this.args.join(", ")}) {\n${content.join("\n")}\n};`

@@ -27,26 +27,6 @@ export interface ZodError<T = unknown> extends $ZodError<T> {
  * can never install an accessor onto a prototype we do not own. */
 const _installedErrorProtos = /* @__PURE__ */ new WeakSet<object>([Object.prototype, Error.prototype]);
 
-/* Helper methods live as non-enumerable lazy getters on the shared
- * prototype instead of own properties on every instance. On first
- * access the getter allocates the per-instance closure and caches it
- * as a non-enumerable own property, so detached usage still works and
- * the allocation only happens for methods actually touched. */
-function _lazyMethod(proto: object, key: string, make: (self: ZodError) => unknown): void {
-  Object.defineProperty(proto, key, {
-    configurable: true,
-    enumerable: false,
-    get(this: ZodError) {
-      const value = make(this);
-      Object.defineProperty(this, key, { value, configurable: true, writable: true });
-      return value;
-    },
-    set(this: ZodError, value: unknown) {
-      Object.defineProperty(this, key, { value, configurable: true, writable: true });
-    },
-  });
-}
-
 const initializer = (inst: ZodError, issues: core.$ZodIssue[]) => {
   $ZodError.init(inst, issues);
   inst.name = "ZodError";
@@ -55,13 +35,13 @@ const initializer = (inst: ZodError, issues: core.$ZodIssue[]) => {
   if (_installedErrorProtos.has(proto)) return;
   _installedErrorProtos.add(proto);
 
-  _lazyMethod(proto, "format", (self) => (mapper: any) => core.formatError(self, mapper));
-  _lazyMethod(proto, "flatten", (self) => (mapper: any) => core.flattenError(self, mapper));
-  _lazyMethod(proto, "addIssue", (self) => (issue: any) => {
+  util.lazyMethod<ZodError>(proto, "format", (self) => (mapper: any) => core.formatError(self, mapper));
+  util.lazyMethod<ZodError>(proto, "flatten", (self) => (mapper: any) => core.flattenError(self, mapper));
+  util.lazyMethod<ZodError>(proto, "addIssue", (self) => (issue: any) => {
     self.issues.push(issue);
     self.message = util.stringifyIssues(self.issues);
   });
-  _lazyMethod(proto, "addIssues", (self) => (issues: any) => {
+  util.lazyMethod<ZodError>(proto, "addIssues", (self) => (issues: any) => {
     self.issues.push(...issues);
     self.message = util.stringifyIssues(self.issues);
   });

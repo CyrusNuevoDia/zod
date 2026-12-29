@@ -32,22 +32,20 @@ export interface $ZodCheck<in T = never> {
 export const $ZodCheck: core.$constructor<$ZodCheck<any>> = /*@__PURE__*/ core.$constructor(
   "$ZodCheck",
   (inst, def) => {
-    inst._zod ??= {} as any;
-    inst._zod.def = def;
-    inst._zod.onattach ??= [];
+    const zod = inst._zod;
+    zod.def = def;
+    zod.onattach ??= [];
   }
 );
 
 /** Default `when` for size-based checks: run only on non-nullish values with a `size`. */
 const _whenHasSize = (payload: schemas.ParsePayload): boolean => {
-  const val = payload.value;
-  return !util.nullish(val) && (val as any).size !== undefined;
+  return (payload.value as any)?.size !== undefined;
 };
 
 /** Default `when` for length-based checks: run only on non-nullish values with a `length`. */
 const _whenHasLength = (payload: schemas.ParsePayload): boolean => {
-  const val = payload.value;
-  return !util.nullish(val) && (val as any).length !== undefined;
+  return (payload.value as any)?.length !== undefined;
 };
 
 // each answers only under the check's own `when`, for a value whose comparison runs no user code
